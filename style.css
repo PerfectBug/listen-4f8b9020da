@@ -1,0 +1,416 @@
+:root{--bg:#f6f7f9;--fg:#15171b;--muted:#666c7a;   /* --muted 压暗 5%：列表当前项的 .n/.s 在 --cur 底色上从 4.14:1 提到 4.51:1（不能靠调深 --cur，两个诉求方向相反） */
+  --card:#fff;--line:#e5e7eb;--acc:#2563eb;--ok:#16a34a;--accfg:#fff;--chip:#eceef2;--cur:#e6eefc;
+  /* 进度条专用（原来复用 --chip/--cur，两者对比度只有 1.00:1，等于没有进度语义）；把手线专用（--line 1.16:1） */
+  /* u0↔u1 必须 ≥3:1：原来 #b7bbc3/#6e97f0 只有 1.48:1，肉眼依旧分不出（验收实测） */
+  --u0:#c9cdd4;--u1:#3462c4;--grab:#767c85;--sw-track:#aeb1b9}   /* u1 再压一档：#3b6fd4 实测 u0↔u1 只有 2.99:1 */
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--ok:#4ade80;--accfg:#0b1020;--chip:#242830;--cur:#1e2a3e;--u0:#4f5258;--u1:#8ab4f8;--grab:#5c6166;--sw-track:#61666c}}   /* 深色 u1 提亮：原来 1.85:1 不够 */
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+/* touch-action:manipulation 禁掉双击缩放（列表双击切词建立在双击上）；保留双指缩放，不影响 WCAG 1.4.4 */
+html,body{touch-action:manipulation}
+/* 字体栈：拉丁字体在前、CJK 在后 —— 原来 Noto Sans SC 排在 Roboto 前面，Android 上英文单词会落到中文字体的拉丁字形 */
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--fg);
+  font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Noto Sans SC",sans-serif;
+  -webkit-text-size-adjust:100%;text-size-adjust:100%}   /* iOS 横屏会自动放大文本，把固定高度的卡片挤爆 */
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+/* 按下反馈：全局关了 -webkit-tap-highlight，这些键原来按下去屏幕毫无反应 */
+.icon:active{background:var(--chip)}
+.play:active{filter:brightness(.88)}
+/* 高度只用 dvh（跟随地址栏伸缩），不支持时退回 vh。
+   不要加 min-height:100vh：手机 Chrome 上 100vh 是地址栏收起时的高度，会把底部播放区裁掉 */
+/* 安全区补左右：viewport-fit=cover 声明了延伸到刘海下，横屏时刘海侧必须有补偿 */
+#app{display:flex;flex-direction:column;height:100vh;max-width:640px;margin:0 auto;position:relative;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}   /* 长按卡片会弹选词菜单并打断滑动手势 */
+dialog,dialog *{user-select:text;-webkit-user-select:text}
+@supports (height:100dvh){#app{height:100dvh}}
+header{display:flex;align-items:center;gap:10px;padding:10px 14px 4px}
+.brand{font-weight:700;font-size:17px}
+#upd{flex:1;font-size:13px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.muted{color:var(--muted)}.small{font-size:13px}
+.icon{width:44px;height:44px;border-radius:50%;display:grid;place-items:center}
+.icon svg,.play svg{width:26px;height:26px;fill:currentColor}
+#btnSet svg{width:22px;height:22px}
+/* 列表表头：左边一行小字说明当前档，右边一个筛选图标；点图标从底部滑出分档面板 */
+/* 表头 = 把手线 + 标题行，整块是拖拽区（touch-action:none 交给脚本接管；筛选按钮除外，见 app.js） */
+#listhead{position:sticky;top:0;z-index:3;background:var(--bg);border-bottom:1px solid var(--line);
+  cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+#listhead:active{cursor:grabbing}
+/* 把手线（Apple HIG：可调整的 sheet 必须有 grabber；36×4px） */
+/* padding + 负 margin：把可聚焦区域从 14px 扩到 24px，视觉高度不变（14+10-10）。
+   原来承担 role="button" 的元素只有 390×14，而真实指针目标是整个 #listhead（390×49）——
+   开关控制/语音控制按可访问树定位时瞄准的是一条 14px 的细线。 */
+/* 保持 14px：真实指针目标是整个 #listhead（390×49，pointerdown 挂在它上面），WCAG 2.5.8 成立；
+   #grab 的 14px 只是可访问树里的元素尺寸，属于语义错配而非合规问题。
+   试过用 padding + 负 margin 扩到 24px，但 border-box 下负 margin 只抵消一半、表头被撑到 54px，
+   列表可用空间变少 —— 收益（P2、无 SC 条款）不抵代价，保持原样。 */
+#grab{display:block;height:14px;position:relative;outline:none}
+#grab::after{content:'';position:absolute;left:50%;top:50%;width:36px;height:4px;margin:-2px 0 0 -18px;
+  border-radius:2px;background:var(--grab);transition:background .15s}
+/* 悬停变色只在有真实指针悬停的设备上生效 —— 触屏的 :hover 会粘住（点一下就一直是深色，要点别处才解除）。
+   键盘焦点改用焦点环而不是变色：否则触摸点击后焦点停在 #grab 上，颜色同样一直不变浅。 */
+@media (hover:hover){#listhead:hover #grab::after{background:var(--muted)}}
+/* 拖拽反馈：M3 State tokens 里 Dragged 是独立状态（状态层 16%，比 Hover 8% / Pressed 12% 都强），所以按下即变深。
+   用 .dragging 类而不是 :hover / :active —— 那两个在触屏上会粘住，松手后颜色不恢复。 */
+#listhead.dragging #grab::after{background:var(--muted)}
+#grab:focus-visible{outline:2px solid var(--acc);outline-offset:2px;border-radius:4px}
+.lhrow{display:flex;align-items:center;justify-content:flex-start;padding:2px 8px 2px 16px;height:34px}
+/* 标题占满剩余空间、两个按钮靠右：否则 space-between 会把刷新按钮甩到表头中间，
+   点表头中心就变成「刷新」而不是「展开/收起」（实测落点元素是 lhRefresh） */
+#lhTitle{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 筛选按钮保持 44×44 最小触控目标：flex 默认会把它压到 40×40。行高 34px，按钮上下各溢出 5px（透明，不影响视觉） */
+.lhrow .icon{flex:0 0 auto;width:44px;height:44px;min-width:44px;min-height:44px}
+#lhTitle{font-size:13px;color:var(--muted);font-weight:500}
+#lhFilter{width:40px;height:40px;color:var(--muted)}
+#lhFilter svg{width:20px;height:20px;fill:currentColor}
+/* 底部面板 */
+#sheetMask{position:absolute;inset:0;background:rgba(0,0,0,.45);opacity:0;pointer-events:none;transition:opacity .2s;z-index:10}
+#sheetMask.on{opacity:1;pointer-events:auto}
+#sheet{position:absolute;left:0;right:0;bottom:0;z-index:11;background:var(--card);border-radius:18px 18px 0 0;
+  padding:10px 0 calc(18px + env(safe-area-inset-bottom));transform:translateY(105%);transition:transform .26s cubic-bezier(.2,.8,.2,1)}
+#sheet.on{transform:none}
+.sheetHandle{width:36px;height:4px;border-radius:2px;background:var(--grab);margin:0 auto 8px}
+.sheetTitle{font-size:13px;color:var(--muted);padding:0 18px 6px}
+#sheetList{list-style:none;margin:0;padding:0;max-height:60vh;overflow-y:auto}
+#sheetList li{display:flex;align-items:center;gap:12px;padding:12px 18px;min-height:56px;cursor:pointer}
+#sheetList li.on{background:var(--cur)}
+#sheetList .ck{width:18px;color:var(--acc);font-size:16px;visibility:hidden}
+#sheetList li.on .ck{visibility:visible}
+#sheetList .nm{font-size:15px;font-weight:600}
+#sheetList .ds{font-size:12px;color:var(--muted);margin-top:2px}
+#sheetList .ct{margin-left:auto;font-size:13px;color:var(--muted);white-space:nowrap}
+@media (prefers-reduced-motion:reduce){#sheet,#sheetMask{transition:none}}
+.chip{background:var(--chip);border-radius:999px;padding:9px 14px;min-height:40px;display:inline-flex;align-items:center;white-space:nowrap;font-size:14px}
+.chip.on,.chip.acc{background:var(--acc);color:var(--accfg)}
+.chip b{font-weight:600;margin-left:4px;opacity:.8}
+.chip.wide{width:100%;min-height:44px;padding:10px 14px;justify-content:center}
+/* 词卡：按内容伸缩（200px 起，够放单词+音标+义项+例句），最多 48vh；
+   内容少就矮、列表长，内容多就高、列表短 —— 不挤压也不留大片空白 */
+/* 卡片堆叠：容器固定高度，当前卡 + 下面两张底卡（下移 + 缩小 + 变淡，只露出下边缘） */
+/* touch-action:pan-y —— 按轴声明：纵向交浏览器（保留纵向下拉），横向留给脚本做拖动切词 */
+/* --h0 = 默认高度；拖拽把手时 JS 写 --h，清空即回默认。overflow 默认 visible（左滑时卡片要飞出容器），
+   只有在变矮/展开过程中才加 .clip 裁掉卡片。 */
+#stackwrap{--h0:356px;position:relative;flex:0 0 auto;height:var(--h,var(--h0));margin:6px 14px 0;touch-action:pan-y;
+  overflow:visible;transition:height .28s cubic-bezier(.2,.8,.2,1)}
+#stackwrap.clip{overflow:hidden}
+#stackwrap.dragging{transition:none}
+
+#stackwrap .ghost{position:absolute;left:0;right:0;top:0;height:320px;background:var(--card);border:1px solid var(--line);border-radius:18px;
+  will-change:transform;transform-origin:50% 100%}   /* 底卡去掉阴影：看不见，改由缩放+位移+描边表达层次 */
+#stackwrap .ghost[data-depth="1"]{z-index:2;transform:translateY(18px) scale(.945);opacity:.85}
+#stackwrap .ghost[data-depth="2"]{z-index:1;transform:translateY(36px) scale(.89);opacity:.6}
+#now{position:absolute;left:0;right:0;top:0;z-index:3;height:320px;overflow:hidden;background:var(--card);border:1px solid var(--line);border-radius:18px;
+  padding:20px 18px 20px;cursor:grab;will-change:transform;transform-origin:50% 100%;touch-action:pan-y;
+  /* 层级最高的那张才有阴影：原来阴影在底卡上、当前卡没有，层级关系是反的 */
+  box-shadow:0 1px 2px rgba(0,0,0,.06),0 6px 16px rgba(0,0,0,.08)}
+#now:active{cursor:grabbing}
+/* 小屏：整体压一档，给列表留空间 */
+@media (max-height:700px){
+  #stackwrap{--h0:316px}
+  #now,#stackwrap .ghost{height:280px}
+  #stackwrap .ghost[data-depth="1"]{transform:translateY(14px) scale(.95)}
+  #stackwrap .ghost[data-depth="2"]{transform:translateY(28px) scale(.9)}
+}
+@media (prefers-reduced-motion:reduce){#now,#stackwrap .ghost{transition:none}}
+.meta{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);gap:8px}
+/* line-height 1.45→1.25、margin 收紧：配合 #def/#ex 的 margin，合计省出 20px，
+   让长例句（3 行）不再把底部 20px 留白吃到只剩 4px */
+.word{font-size:clamp(30px,8.5vw,42px);font-weight:700;letter-spacing:.2px;line-height:1.25;margin:6px 0 10px;word-break:break-word}
+/* 音节分隔点：浅色、不抢单词本身的视觉权重 */
+/* 分音节点的浅色间隔点：.word（顶部大单词）和 .wd（音标后的单词）里都会出现，两处样式一致 */
+.word .sd,.wd .sd{color:var(--muted);font-weight:400;font-style:normal;margin:0 .04em;opacity:.55}
+/* 顶部大单词可点：与「音标后的单词」互换内容 */
+#word{cursor:pointer}
+/* 义项：最多三条，序号标签加粗并用主题色，义项之间留一点空隙；至少留 2 行、最多 3 行（超出省略） */
+/* min-height 固定为 3 行（3 × line-height 1.55em）：义项 1/2/3 行时高度一致，例句位置不跳。
+   原来 3.1em 只有约 2 行，3 行义项会把下面的例句往下推 26px。 */
+#def{margin-top:14px;font-size:17px;line-height:1.55;min-height:4.65em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+/* 义项序号：圆圈数字 ①②③，主题色加粗 */
+#def .mk{color:var(--acc);font-weight:700;margin-right:3px}
+/* 词性：放在中文解释之前，灰色小字，不和义项抢权重 */
+#def .pos{color:var(--muted);font-size:14px;font-weight:400;margin-right:10px;letter-spacing:.2px}
+#def .gap{display:inline-block;width:12px}
+/* 例句：同样至少 2 行、最多 3 行 */
+#ex{margin-top:10px;font-style:italic;font-size:15px;line-height:1.55;min-height:4.65em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+/* 揭示按钮：盲听时显示。底衬用卡片色，避免提示文字压在模糊的义项上（原来两者重叠，视觉很脏） */
+#hint{display:none;position:absolute;left:50%;top:calc(50% - 14px);transform:translateX(-50%);
+  padding:6px 14px;border-radius:999px;background:var(--card);font-size:14px;white-space:nowrap}
+#now.hidden #reveal{filter:blur(10px);opacity:.6}
+#now.hidden #hint{display:block}
+/* 播放区压缩：按钮 56px、间距 18px，把高度让给词卡 */
+.controls{display:flex;justify-content:center;align-items:center;gap:18px;padding:2px 0 0}
+.play{width:56px;height:56px;border-radius:50%;background:var(--acc);color:var(--accfg);display:grid;place-items:center}
+.play svg{width:28px;height:28px}
+#status{min-height:16px;font-size:13px;text-align:center;padding:0 14px}
+#status:empty{display:none}
+/* 播放区：背景与页面一致（不用卡片色），贴底 */
+#playbar{flex:0 0 auto;border-top:1px solid var(--line);background:var(--bg);padding:4px 0 calc(6px + env(safe-area-inset-bottom))}
+/* 列表：吃掉词卡与播放区之外的剩余空间（不锁死行数，词卡高它就短、词卡矮它就长）；
+   底部留白用列表末尾的空白项实现 */
+/* overscroll-behavior:none 关掉浏览器原生橡皮筋 —— 原生会把 sticky 表头一起带出去弹动；
+   底部回弹改由 app.js 自实现，只驱动 #list 内容，表头保持不动。顶部由下拉刷新接管，不受影响。 */
+#listwrap{flex:1 1 0;min-height:0;overflow-y:auto;margin-top:6px;border-top:1px solid var(--line);padding:0;position:relative;overscroll-behavior:none}
+/* 列表顶部渐隐：滚到顶部的词淡出，像是滚进了上方的单词卡 */
+/* 高度 46px 时渐隐会压到首行文字（实测字顶对比度 2.76:1，同一行上下亮度不一致）。
+   改成 20px：只覆盖 #list 的 10px padding-top + 首行上缘空白，静止时不碰任何文字 */
+#listfade{position:sticky;top:var(--head-h,49px);height:20px;margin-bottom:-20px;z-index:1;pointer-events:none;background:linear-gradient(to bottom,var(--bg) 0,transparent 100%)}
+#list{list-style:none;margin:0;padding:10px 0 0}
+/* 行内容现在在内层 <button class="row"> 里（li 保持 listitem 语义，读屏才能报「列表共 78 项」） */
+#list li{display:block;scroll-margin-top:58px}  /* 58px：避开吸顶的表头 + 余量；不用 content-visibility：部分手机浏览器下屏幕外的项不渲染 */
+#list li .row{display:flex;align-items:center;gap:10px;width:100%;height:44px;box-sizing:border-box;padding:0 16px;
+  border-bottom:1px solid var(--line);font-size:15px;cursor:pointer;text-align:left}
+/* 当前词：背景色对比度只有 1.09:1，单靠它通勤场景下找不到。加左侧主题色竖条 + 单词加粗，不依赖颜色单独承担 */
+#list li.cur .row{background:var(--cur);box-shadow:inset 3px 0 0 var(--acc)}
+#list li.cur .w{font-weight:600}
+/* 先听后看：列表一起遮住——文字模糊 + 当前项高亮隐藏，避免从列表提前看到答案 */
+#app.blind #list{filter:blur(8px);opacity:.32;transition:filter .18s,opacity .18s}
+#app.blind #list li.cur .row,#app.blind #list li.tap .row{background:transparent;transform:none}
+@media (prefers-reduced-motion:reduce){#app.blind #list{transition:none}}
+#list .n{width:42px;color:var(--muted);font-size:13px;text-align:right}
+#list .w{flex:1;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}  /* 行高固定，长词省略不换行 */
+#list .s{color:var(--muted);font-size:13px}
+.empty{padding:40px 20px;text-align:center;color:var(--muted)}
+dialog{border:0;border-radius:18px;background:var(--card);color:var(--fg);width:min(92vw,460px);padding:0}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog form{padding:16px 18px}
+dialog h3{margin:0 0 8px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.row.col{flex-direction:column;align-items:stretch}.row.end{justify-content:flex-end;border:0}
+.seg{display:flex;background:var(--chip);border-radius:10px;padding:2px}
+.seg button{padding:8px 12px;min-height:40px;border-radius:8px;font-size:14px}
+.seg button.on{background:var(--acc);color:var(--accfg)}
+.sw{position:relative;width:46px;height:28px;flex:none}
+.sw input{opacity:0;width:0;height:0}
+.sw i{position:absolute;inset:0;background:var(--sw-track);border-radius:999px;transition:.2s}
+/* 焦点环画在视觉轨道上：input 被压成 0×0，浏览器默认焦点环画在看不见的盒子上 */
+.sw input:focus-visible+i{outline:2px solid var(--acc);outline-offset:2px}
+.sw i:after{content:"";position:absolute;left:3px;top:3px;width:22px;height:22px;border-radius:50%;background:var(--fg);opacity:.7;transition:.2s}
+.sw input:checked+i{background:var(--acc)}
+.sw input:checked+i:after{left:21px;background:var(--accfg);opacity:1}.play .pa{display:none}.play.on .pl{display:none}.play.on .pa{display:block}
+
+/* 词内进度：5 个语义组（单词/中文解释/单词/逐字母拼读/单词含停顿），组间宽间隙 6px 区分语义；
+   组内按单元一格一格点亮（格间 2px）。组宽按该组实际时长分配（进度条长度反映时间比例）。
+   高度遵循设计规范：视觉 5px（Material 线性进度条 4dp、Primer small 4px 的区间内），圆角取半高；触控区 24px */
+#prog{margin:4px 14px 0}
+#units{display:flex;gap:6px}
+#units .grp{display:grid;grid-template-columns:repeat(var(--n,1),minmax(0,1fr));gap:2px;min-width:0}
+#units span{height:24px;padding:9.5px 0;box-sizing:border-box;position:relative;cursor:pointer}
+/* 触控区扩到 44px 高（可见色块仍只有 5px）：只向下扩，覆盖下方不可点的 #progt，避免盖住上方列表 */
+#units span::after{content:'';position:absolute;left:0;right:0;top:0;bottom:-20px}
+#units span::before{content:"";position:absolute;left:0;right:0;top:9.5px;bottom:9.5px;background:var(--u0);border-radius:2.5px}
+#units span.done::before{background:var(--u1)}
+#units span.on::before{background:var(--acc)}
+#progt{font-size:12px;margin-top:2px;text-align:center;color:var(--muted);min-height:1.3em}
+
+/* 焦点可见性：键盘/外接设备焦点环 */
+/* #now 不再有 tabindex（摘掉了 role="button"），键盘焦点落在它内部的 #word / #hint 上，
+   所以用 :focus-within 让焦点环画在卡片外框上，而不是画在 1×1 的隐藏按钮上 */
+button:focus-visible,.seg button:focus-visible,#list li:focus-visible,#now:focus-within{outline:2px solid var(--acc);outline-offset:2px;border-radius:8px}
+
+#dlbar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:8px}
+#dlbar i{display:block;height:100%;width:0;background:var(--acc)}
+
+#btnRefresh.spin svg{animation:spin .6s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){#btnRefresh.spin svg{animation:none}}
+
+/* 切词时单词卡从下方「接住」在播词：轻微上滑淡入 */
+#now.enter{animation:cardIn .24s cubic-bezier(.2,.8,.2,1)}
+@keyframes cardIn{from{transform:translateY(16px);opacity:.3}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){#now.enter{animation:none}}
+
+
+/* 循环模式：把列表头部的词接到尾部作为「接下来会播」的预览 */
+/* 击中态：按下瞬间短促高亮 + 轻微回弹 */
+#list li .row{transition:background .12s,transform .12s}
+#list li .row:active{background:var(--chip)}
+#list li.tap .row{background:var(--cur);transform:scale(.985)}
+@media (prefers-reduced-motion:reduce){#list li .row{transition:none}#list li.tap .row{transform:none}}
+
+/* 下拉刷新指示器：顶部 3px 细线随进度填充 + 下方小字写状态（微信式进度条，更轻）。
+   状态机 idle → pull（线填充）→ ready（线满 + 主题色）→ loading（indeterminate 滑动）→ done（变绿）→ idle */
+#ptr{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);z-index:60;   /* 全屏模式下原来 top:0 落在刘海/状态栏后面 */pointer-events:none;opacity:0;transition:opacity .18s;
+  display:flex;flex-direction:column;align-items:stretch}
+#ptr.on{opacity:1}
+#ptr i{display:block;height:3px;width:0;background:var(--acc);border-radius:0 2px 2px 0}
+#ptr span{font-size:12px;line-height:1;color:var(--muted);text-align:center;margin-top:9px;transition:color .18s}
+#ptr.ready span{color:var(--acc)}
+#ptr.loading i{width:100%!important;background:linear-gradient(90deg,transparent 0,var(--acc) 50%,transparent 100%);
+  background-size:45% 100%;background-repeat:no-repeat;animation:ptr-line 1s linear infinite}
+#ptr.done i{width:100%!important;background:var(--ok);animation:none}
+#ptr.done span{color:var(--ok)}
+@keyframes ptr-line{from{background-position:-45% 0}to{background-position:145% 0}}
+@media (prefers-reduced-motion:reduce){#ptr{transition:none}#ptr.loading i{animation-duration:2s}}
+
+/* 音标行（完整拼写 + 音标）：比原来稍大稍粗 */
+#ipa{font-size:17px;font-weight:500;letter-spacing:.2px}
+
+/* 底卡内容：与当前卡同款样式（底卡用 class，当前卡用 id） */
+#stackwrap .ghost{padding:20px 18px 20px;overflow:hidden}
+#stackwrap .ghost .ipa{font-size:17px;font-weight:500;letter-spacing:.2px;color:var(--muted)}
+#stackwrap .ghost .def{margin-top:14px;font-size:17px;line-height:1.55;min-height:4.65em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+#stackwrap .ghost .def .mk{color:var(--acc);font-weight:700;margin-right:3px}
+#stackwrap .ghost .def .pos{color:var(--muted);font-size:14px;font-weight:400;margin-right:10px;letter-spacing:.2px}
+#stackwrap .ghost .def .gap{display:inline-block;width:12px}
+#stackwrap .ghost .ex{margin-top:10px;font-style:italic;font-size:15px;line-height:1.55;min-height:4.65em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;color:var(--muted)}
+/* 盲听时底卡内容同样模糊（不能靠下一张偷看） */
+#app.blind #stackwrap .ghost .word,#app.blind #stackwrap .ghost .ipa,#app.blind #stackwrap .ghost .def,#app.blind #stackwrap .ghost .ex{filter:blur(10px);opacity:.6}
+
+
+/* 临时层：默认藏在卡堆外；右滑时是「上一张」（z-index 高于当前卡），左滑时是新进入第三层的卡片 */
+#stackwrap .ghost.cover{z-index:4;transform:translateY(36px) scale(.89);opacity:0;box-shadow:0 2px 6px rgba(0,0,0,.07);pointer-events:none}
+@media (max-height:700px){#stackwrap .ghost.cover{height:256px}}
+
+/* 小屏（高度 ≤700px）空间紧：义项 / 例句各压到 2 行（min-height 3.1em），位置同样稳定不跳。
+   必须放在文件末尾 —— 与 #def / #ex 同优先级，写在前面会被后面的规则覆盖。 */
+@media (max-height:700px){
+  #def,#stackwrap .ghost .def{min-height:3.1em;-webkit-line-clamp:2}
+  #ex,#stackwrap .ghost .ex{min-height:3.1em;-webkit-line-clamp:2}
+}
+
+/* 音标行 = 音标 + 1em 间距 + 完整拼写。
+   间距依据：Bringhurst 词间距标准 1/4 em（WCAG 1.4.12 底线 0.16em）；Gestalt 接近性要求组间间距明显大于组内；
+   中英混排规范「中文与英文/数字之间预留 1 个字符间距」。取 1em —— 音标以 / 结尾、单词以字母开头，
+   斜杠与字母紧邻时最容易粘连，1em 才让视线自然停顿一次、不把两者读成一串。
+   两个 span 不设额外字体样式，继承父级（与音标完全同字体）。 */
+#ipa .wd,#stackwrap .ghost .ipa .wd{margin-left:1em}
+
+/* 第三张卡（depth=2）只保留 meta + 单词：它静止时只露出底部边缘，拖拽时最多上移到第二层位置，
+   完整渲染的话长例句的最后一行会从遮挡下露出来（实测 ghost2 scrollHeight 334 > clientHeight 318）。
+   左滑时淡入第三层的临时层（.cover.far）同样处理；右滑的临时层是「上一张」，要完整内容，不加 .far。 */
+#stackwrap .ghost[data-depth="2"] .ipa,
+#stackwrap .ghost[data-depth="2"] .def,
+#stackwrap .ghost[data-depth="2"] .ex,
+#stackwrap .ghost.cover.far .ipa,
+#stackwrap .ghost.cover.far .def,
+#stackwrap .ghost.cover.far .ex{visibility:hidden}
+
+/* 被当前卡遮住后露出的边缘（depth 1 露 18px、depth 2 露 36px）里不能有文字。
+   做法：卡片底部盖一块纯卡片色遮罩，高度 --mask 随 depth 变化（depth 0 = 0，不影响当前卡）。
+   注意不能用 padding-bottom —— overflow:hidden 的裁剪边界是 padding box，内容可以画进 padding 区，
+   加大 padding 只会缩小内容区，文字位置不变（实测补偿 52px 后例句仍在露出区）。
+   遮罩四边各留 1px，卡片边框和圆角完整；拖拽时 app.js 的 setPose() 连续改 --mask，内容平滑展开。 */
+#now::after,#stackwrap .ghost::after{
+  content:'';position:absolute;left:1px;right:1px;bottom:1px;height:var(--mask,0px);
+  background:var(--card);border-radius:0 0 17px 17px;pointer-events:none;
+}
+#stackwrap .ghost[data-depth="1"]{--mask:52px}
+#stackwrap .ghost[data-depth="2"]{--mask:84px}
+
+/* ═══════════ 响应式与可达性补强（review 后追加，必须放在末尾以覆盖前面的同优先级规则）═══════════ */
+
+/* 设置面板：内容 917px > 视口 844，「完成」按钮原来在折叠线以下（top 870）首屏看不到 —— 改成吸底常驻 */
+dialog{max-height:calc(100dvh - 32px)}
+dialog form{padding:16px 18px 0}
+dialog .row.end{position:sticky;bottom:0;background:var(--card);padding:12px 0 16px;margin:0;z-index:1}
+dialog h3{font-size:17px}   /* 原来落 UA 默认 18.72px，与 .brand 的 17px 不统一 */
+
+/* 设置面板的控件触控尺寸：.seg button 40px、.sw 轨道 28px 都低于 44pt / 48dp */
+/* 只保 min-height：加了 min-width:44px 后「按清单」被挤成两行、标签也被带折行（验收截图）。
+   高度 44px 已满足触控目标，宽度让内容自然撑开。 */
+.seg button{min-height:44px}
+.sw{min-height:44px;display:flex;align-items:center}
+.chip{min-height:44px}
+
+/* 进度条单元：78/78 词都有单元窄于 24px（最窄 14.3px，相邻圆心距 16.3px，WCAG 2.5.8 的 Spacing 例外不成立）。
+   加 min-width 并允许横向滚动 —— 不改成等分，那会丢掉「组宽反映时长比例」的语义。 */
+#units{overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+#units::-webkit-scrollbar{display:none}
+#units span{min-width:24px;flex:0 0 auto}
+#units .grp{grid-template-columns:repeat(var(--n,1),minmax(24px,1fr))}
+
+/* 小屏（≤600px 高）：320×568 下卡片 280px 会把列表压到 65px（一条词都看不到） */
+@media (max-height:600px){
+  #stackwrap{--h0:236px}
+  #now,#stackwrap .ghost{height:200px}
+  .word{font-size:clamp(24px,7vw,32px);margin:4px 0 6px}
+  #listwrap{min-height:132px}   /* 至少露出 3 行 */
+}
+
+/* 横屏（高度 ≤500px）：原来头部 38 + 卡片 316 + 播放区 116 = 470 > 390，列表被压到 1px、播放区整个出屏。
+   横屏只留单词 + 音标，列表保证至少 2 行。 */
+/* 横屏（高度 ≤500px）总高 390 的预算：header 36 + 卡片 110 + 列表 172 + 播放区 72 = 390。
+   列表 172px 里扣掉 49px 吸顶表头剩 123px → 2 行完整可见（44px/行），且 listBottom 不超过 playbarTop。
+   之前两次失败：min-height:88px 时 0 行可见且溢出 28px 压住列表；min-height:137px 时仍溢出 28px。 */
+@media (orientation:landscape) and (max-height:500px){
+  header{padding:2px 14px 0}
+  .brand{font-size:15px}
+  #upd{display:none}
+  #stackwrap{--h0:110px;margin-top:2px}
+  #now,#stackwrap .ghost{height:74px;padding:6px 18px}
+  #stackwrap .ghost.cover{height:74px}
+  #stackwrap .ghost[data-depth="1"]{transform:translateY(10px) scale(.95)}
+  #stackwrap .ghost[data-depth="2"]{transform:translateY(20px) scale(.9)}
+  .word{font-size:clamp(20px,4.5vw,28px);margin:0 0 2px}
+  .meta,#def,#ex,#stackwrap .ghost .meta,#stackwrap .ghost .def,#stackwrap .ghost .ex{display:none}
+  /* 用 min() 随视口收缩：固定 172px 在 640×360 下会超出可用空间（360-44-110-45=161）导致重叠 19px */
+  /* 210 = header 44 + 卡片堆 110 + 播放区 53 + 3px 余量（实测值，200 时 640×360 还重叠 7px） */
+  #listwrap{min-height:min(172px,calc(100vh - 210px))}
+  #playbar{padding:0 0 calc(0px + env(safe-area-inset-bottom))}
+  #status,#progt,#prog{display:none}
+  .controls{padding:0;gap:14px}
+  .play{width:44px;height:44px}
+  .icon{width:40px;height:40px}
+}
+
+/* 200% 缩放（视口宽度减半，390→195）：固定尺寸全部放不下，让页面可滚动、卡片高度自适应 */
+/* 200% 缩放（视口宽度减半，390→195）：固定尺寸全部放不下，必须让页面可滚。
+   两次失败教训：
+   ① 只给 html 加 overflow:auto → body 的 height:100% + overflow:hidden 把 756px 内容裁死，页面根本滚不动；
+   ② 用 sticky 吸底 → #playbar 被 #app 夹住，滚到中段不贴底。
+   所以：html 和 body 都放开 + #playbar 用 fixed 脱离文档流（fixed 不依赖滚动者）+ #app 补底部内边距。 */
+/* 200% 缩放（视口宽度减半，390→195）：固定尺寸全部放不下。
+   三次失败教训：
+   ① 只给 html 加 overflow:auto → body 的 height:100% 把内容裁死，页面滚不动；
+   ② 用 sticky 吸底 → #playbar 被 #app 夹住，滚到中段不贴底；
+   ③ #app 保持 flex + height:auto → @supports 的 height:100dvh 仍生效（appH 422），
+      main 的 flex:1 1 0 把列表压成 3492px 却只露出 7.6px。
+   最终方案：整个 #app 退化成 block 布局，内容自然堆叠、body 滚动，#playbar 用 fixed 吸底。 */
+@media (max-width:340px){
+  html{height:auto;overflow:auto}
+  body{height:auto;overflow:visible;min-height:100vh}
+  #app{display:block;height:auto!important;min-height:0;padding:env(safe-area-inset-top) 0 132px}
+  main{display:block}
+  #stackwrap{position:relative;height:auto;margin:6px 14px 0}
+  #now{position:relative;height:auto;min-height:180px;transform:none!important;opacity:1!important}
+  #stackwrap .ghost{display:none}
+  #listwrap{height:auto;max-height:none;min-height:0;overflow:visible;flex:none}
+  #playbar{position:fixed;left:0;right:0;bottom:0;z-index:20;background:var(--bg)}
+  #sheet:not(.on){visibility:hidden}
+}
+
+/* 减少动效：JS 弹簧在 app.js 里读 matchMedia，这里补 CSS 侧遗漏的无限循环动画 */
+@media (prefers-reduced-motion:reduce){
+  #ptr.loading i{animation:none;background:var(--acc);width:100%!important}
+  #stackwrap{transition:none}   /* 列表展开/收起的高度动画：其余 reduce 处理都做了，只漏了这条 */
+}
+
+/* 加载失败态：卡片里显示原因 + 重试按钮（原来只有底部一行 13px 灰字，且没有重试入口） */
+#errbox{display:none;position:absolute;inset:0;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}
+#now.err #errbox{display:flex}
+#now.err #reveal,#now.err #hint,#now.err .meta{display:none}
+#errMsg{font-size:15px;line-height:1.6}
+
+/* 定时关闭倒计时（原来 renderSleep 是空函数，设完定时后界面上不留任何痕迹） */
+#sleepTag{font-size:12px;text-align:center;color:var(--acc);margin-top:2px}
+/* 空分档状态：原来 .empty（类选择器）被 #list li（ID 选择器）压成一条 44px 普通行 */
+#list li.empty{display:block;height:auto;padding:40px 20px;border-bottom:0;text-align:center;color:var(--muted)}
+
+/* <main> 是为无障碍地标新加的容器（原来 #stackwrap / #listwrap 直接是 #app 的 flex 子项）。
+   不加这三条，#listwrap 的 flex:1 1 0 会失效、列表高度失控（实测 clientHeight 3491）。 */
+main{flex:1 1 0;min-height:0;display:flex;flex-direction:column}
+
+/* 设置弹窗头部：标题 + 右上角关闭按钮（保证首屏就有可见出口） */
+.dlghead{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.dlghead h3{margin:0}
+#dlgX{flex:none;margin:-8px -8px -8px 0}
+
+/* 窄屏设置面板：360×640 下标签和 .seg 按钮都折成 2~3 行。按钮文字不折行 + 行内允许换行。
+   ⚠️ 必须限定在 dialog 内：列表行也是 .row（#list li button.row），不限定的话
+   `.row > span:first-child{flex:1 0 100%}` 会把 .n 序号撑成整行、单词被挤到第二行，
+   78 行全部错位（第三轮验收实测：393×852 下 .n 宽 361px、溢出 7px、序号与间隔视觉重叠）。 */
+.seg button{white-space:nowrap}
+@media (max-width:400px){
+  dialog .row{flex-wrap:wrap;row-gap:6px}
+  dialog .row > span:first-child{flex:1 0 100%}
+  dialog .seg{flex:1 1 auto}
+}

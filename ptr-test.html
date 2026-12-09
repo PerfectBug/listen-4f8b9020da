@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>下拉刷新指示器方案对比</title>
+<style>
+:root{--bg:#f6f7f9;--fg:#15171b;--muted:#6b7280;--card:#fff;--line:#e5e7eb;--acc:#2563eb;--chip:#eceef2;--accfg:#fff;--ok:#16a34a}
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--chip:#242830;--accfg:#111318;--ok:#4ade80}}
+*{box-sizing:border-box}
+body{font:16px/1.5 -apple-system,"PingFang SC","Noto Sans SC",sans-serif;margin:0;padding:16px;background:var(--bg);color:var(--fg)}
+h1{font-size:18px;margin:0 0 4px}
+p{color:var(--muted);font-size:13px;margin:0 0 14px}
+.wrap{max-width:430px;margin:0 auto}
+.item{margin-bottom:18px}
+.item h2{font-size:15px;margin:0 0 2px}
+.item small{color:var(--muted);font-size:12px;display:block;margin-bottom:8px}
+.screen{position:relative;overflow:hidden;height:250px;background:var(--bg);border:1px solid var(--line);border-radius:14px;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.screen:active{cursor:grabbing}
+.page{position:absolute;inset:0;background:var(--bg);display:flex;flex-direction:column;gap:8px;padding:0 12px 12px;will-change:transform}
+.hd{height:44px;display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:15px;flex:0 0 auto}
+.hd span{font-size:11px;color:var(--muted);font-weight:400}
+.cd{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;flex:0 0 auto}
+.cd b{font-size:20px;display:block}
+.cd i{font-size:12px;color:var(--muted);font-style:normal}
+.rw{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 12px;font-size:13px;flex:0 0 auto}
+.ptr{position:absolute;left:0;right:0;top:0;z-index:3;pointer-events:none;opacity:0;transition:opacity .18s}
+.ptr.on{opacity:1}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes line-slide{from{background-position:-45% 0}to{background-position:145% 0}}
+
+/* 方案 A · 细线 + 顶部小字 */
+.ptr.linetxt{height:36px;display:flex;flex-direction:column;align-items:stretch}
+.ptr.linetxt i{display:block;height:3px;width:0;background:var(--acc);border-radius:0 2px 2px 0}
+.ptr.linetxt span{font-size:12px;line-height:1;color:var(--muted);text-align:center;margin-top:9px;transition:color .18s}
+.ptr.linetxt.ready span{color:var(--acc)}
+.ptr.linetxt.loading i{width:100%!important;background:linear-gradient(90deg,transparent 0,var(--acc) 50%,transparent 100%);background-size:45% 100%;background-repeat:no-repeat;animation:line-slide 1s linear infinite}
+.ptr.linetxt.done i{width:100%!important;background:var(--ok);animation:none}
+.ptr.linetxt.done span{color:var(--ok)}
+
+/* 方案 B · 细线 + 末端小圆点 */
+.ptr.linedot{height:36px}
+.ptr.linedot .trk{position:absolute;left:0;right:0;top:0;height:3px}
+.ptr.linedot .trk i{display:block;height:100%;width:0;background:var(--acc)}
+.ptr.linedot .knob{position:absolute;top:1.5px;left:0;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;
+  background:var(--card);border:1.5px solid var(--muted);display:grid;place-items:center;will-change:transform}
+.ptr.linedot .knob svg{width:12px;height:12px;fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;grid-area:1/1}
+.ptr.linedot .knob .sp{stroke:var(--acc);display:none}
+.ptr.linedot .knob .ok{stroke:#fff;display:none}
+.ptr.linedot.ready .knob{background:var(--acc);border-color:var(--acc)}
+.ptr.linedot.loading .trk i{width:100%!important;background:linear-gradient(90deg,transparent 0,var(--acc) 50%,transparent 100%);background-size:45% 100%;background-repeat:no-repeat;animation:line-slide 1s linear infinite}
+.ptr.linedot.loading .knob{background:var(--card);border-color:var(--acc)}
+.ptr.linedot.loading .knob .sp{display:block;animation:spin .8s linear infinite}
+.ptr.linedot.done .trk i{width:100%!important;background:var(--ok);animation:none}
+.ptr.linedot.done .knob{background:var(--ok);border-color:var(--ok)}
+.ptr.linedot.done .knob .ok{display:block}
+
+/* 方案 1 · 顶部细线 */
+.ptr.line{height:3px}
+.ptr.line i{display:block;height:100%;width:0;background:var(--acc);border-radius:0 2px 2px 0}
+.ptr.line.ready i{background:var(--acc)}
+.ptr.line.loading i{width:100%!important;background:linear-gradient(90deg,transparent 0,var(--acc) 50%,transparent 100%);background-size:45% 100%;background-repeat:no-repeat;animation:line-slide 1s linear infinite}
+.ptr.line.done i{width:100%!important;background:var(--ok);animation:none}
+
+/* 方案 2 · 无背景旋转弧 */
+.ptr.arc{height:44px;display:grid;place-items:center}
+.ptr.arc svg{width:26px;height:26px;transform:rotate(-90deg)}
+.ptr.arc circle{fill:none;stroke:var(--muted);stroke-width:3;stroke-linecap:round}
+.ptr.arc.ready circle{stroke:var(--acc)}
+.ptr.arc.loading svg{animation:spin .8s linear infinite}
+.ptr.arc.loading circle{stroke:var(--acc);stroke-dasharray:38 60!important}
+.ptr.arc.done circle{stroke:var(--ok);stroke-dasharray:56.5 0!important}
+.ptr.arc.done svg{animation:none}
+
+/* 方案 3 · 半透明小圆 */
+.ptr.dot{height:44px;display:grid;place-items:center}
+.ptr.dot .b{width:28px;height:28px;border-radius:50%;background:color-mix(in srgb,var(--card) 72%,transparent);border:1px solid var(--line);display:grid;place-items:center;transform:scale(.6);transition:transform .2s cubic-bezier(.2,.8,.2,1)}
+.ptr.dot.on .b{transform:scale(1)}
+.ptr.dot svg{width:16px;height:16px;fill:none;stroke:var(--muted);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;grid-area:1/1;transition:transform .12s linear}
+.ptr.dot .sp,.ptr.dot .ok{display:none}
+.ptr.dot.ready svg.arrow{stroke:var(--acc)}
+.ptr.dot.loading .arrow,.ptr.dot.loading .ok{display:none}
+.ptr.dot.loading .sp{display:block;stroke:var(--acc);animation:spin .8s linear infinite}
+.ptr.dot.done .arrow,.ptr.dot.done .sp{display:none}
+.ptr.dot.done .ok{display:block;stroke:var(--ok)}
+
+/* 方案 4 · iOS 菊花 */
+.ptr.flower{height:44px;display:grid;place-items:center}
+.ptr.flower .f{width:24px;height:24px;position:relative}
+.ptr.flower .f i{position:absolute;left:50%;top:50%;width:2.6px;height:7px;margin:-12px 0 0 -1.3px;background:var(--muted);border-radius:2px;transform-origin:50% 12px;opacity:.22}
+.ptr.flower.ready .f i{background:var(--acc)}
+.ptr.flower.loading .f{animation:spin .9s steps(8) infinite}
+.ptr.flower.done .f i{background:var(--ok);opacity:.9}
+.tip{background:var(--chip);border-radius:10px;padding:10px 12px;font-size:13px;margin-bottom:16px}
+.state{font-size:11px;color:var(--muted);margin-top:6px;font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>下拉刷新指示器方案对比</h1>
+  <p>在任意一个框里按住往下拖，松手看完整流程。</p>
+  <div class="tip">拉过阈值会触发刷新（模拟加载 1.2 秒）；没拉够就松手会直接弹回。</div>
+
+  <div class="item">
+    <h2>A · 细线 + 顶部小字</h2>
+    <small>3px 细线随进度填充，下方一行小字写状态；过阈值线填满变主题色，完成变绿</small>
+    <div class="screen" data-s="linetxt">
+      <div class="ptr linetxt"><i></i><span></span></div>
+      <div class="page">
+        <div class="hd">Anki 听词<span>列表更新于 今天 09:06</span></div>
+        <div class="cd"><b>column</b><i>/ˈkɑː.ləm/ · noun</i></div>
+        <div class="rw">architect</div><div class="rw">ancient</div><div class="rw">accident</div>
+      </div>
+    </div>
+    <div class="state" data-st></div>
+  </div>
+
+  <div class="item">
+    <h2>B · 细线 + 末端小圆点</h2>
+    <small>细线随进度填充，圆点跟着线头走；过阈值圆点变实心，刷新时圆点转圈，完成线与圆点都变绿</small>
+    <div class="screen" data-s="linedot">
+      <div class="ptr linedot">
+        <div class="trk"><i></i></div>
+        <div class="knob">
+          <svg class="sp" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" stroke-dasharray="30 50"/></svg>
+          <svg class="ok" viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"/></svg>
+        </div>
+      </div>
+      <div class="page">
+        <div class="hd">Anki 听词<span>列表更新于 今天 09:06</span></div>
+        <div class="cd"><b>column</b><i>/ˈkɑː.ləm/ · noun</i></div>
+        <div class="rw">architect</div><div class="rw">ancient</div><div class="rw">accident</div>
+      </div>
+    </div>
+    <div class="state" data-st></div>
+  </div>
+
+  <div class="item">
+    <h2>1 · 顶部细线</h2>
+    <small>3px 细线随进度填充，过阈值不变色，刷新时滑动，完成变绿</small>
+    <div class="screen" data-s="line">
+      <div class="ptr line"><i></i></div>
+      <div class="page">
+        <div class="hd">Anki 听词<span>列表更新于 今天 09:06</span></div>
+        <div class="cd"><b>column</b><i>/ˈkɑː.ləm/ · noun</i></div>
+        <div class="rw">architect</div><div class="rw">ancient</div><div class="rw">accident</div>
+      </div>
+    </div>
+    <div class="state" data-st></div>
+  </div>
+
+  <div class="item">
+    <h2>2 · 无背景旋转弧</h2>
+    <small>只有一圈灰色弧线，随进度展开，过阈值变主题色，刷新时旋转，完成变绿闭合</small>
+    <div class="screen" data-s="arc">
+      <div class="ptr arc"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg></div>
+      <div class="page">
+        <div class="hd">Anki 听词<span>列表更新于 今天 09:06</span></div>
+        <div class="cd"><b>column</b><i>/ˈkɑː.ləm/ · noun</i></div>
+        <div class="rw">architect</div><div class="rw">ancient</div><div class="rw">accident</div>
+      </div>
+    </div>
+    <div class="state" data-st></div>
+  </div>
+
+  <div class="item">
+    <h2>3 · 半透明小圆</h2>
+    <small>28px 小圆、半透明底，箭头随进度旋转，过阈值变主题色，完成变绿对勾</small>
+    <div class="screen" data-s="dot">
+      <div class="ptr dot"><div class="b">
+        <svg class="arrow" viewBox="0 0 24 24"><path d="M12 5v14M6.5 13.5 12 19l5.5-5.5"/></svg>
+        <svg class="sp" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="38 60"/></svg>
+        <svg class="ok" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+      </div></div>
+      <div class="page">
+        <div class="hd">Anki 听词<span>列表更新于 今天 09:06</span></div>
+        <div class="cd"><b>column</b><i>/ˈkɑː.ləm/ · noun</i></div>
+        <div class="rw">architect</div><div class="rw">ancient</div><div class="rw">accident</div>
+      </div>
+    </div>
+    <div class="state" data-st></div>
+  </div>
+
+  <div class="item">
+    <h2>4 · iOS 菊花</h2>
+    <small>8 段灰色旋转指示器，无背景；下拉时淡入，过阈值变主题色，完成变绿</small>
+    <div class="screen" data-s="flower">
+      <div class="ptr flower"><div class="f"></div></div>
+      <div class="page">
+        <div class="hd">Anki 听词<span>列表更新于 今天 09:06</span></div>
+        <div class="cd"><b>column</b><i>/ˈkɑː.ləm/ · noun</i></div>
+        <div class="rw">architect</div><div class="rw">ancient</div><div class="rw">accident</div>
+      </div>
+    </div>
+    <div class="state" data-st></div>
+  </div>
+</div>
+
+<script>
+var MAX = 110, TRIG = 72, HOLD = 64;
+var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+var rubber = function (d) { return MAX * (1 - Math.exp(-d / (MAX * 1.5))); };
+
+// 菊花 8 段
+document.querySelectorAll('.ptr.flower .f').forEach(function (f) {
+  for (var i = 0; i < 8; i++) {
+    var s = document.createElement('i');
+    s.style.transform = 'rotate(' + (i * 45) + 'deg)';
+    s.style.opacity = String(0.22 + i * 0.09);
+    f.appendChild(s);
+  }
+});
+
+document.querySelectorAll('.screen').forEach(function (scr) {
+  var kind = scr.dataset.s;
+  var page = scr.querySelector('.page'), ptr = scr.querySelector('.ptr');
+  var st = scr.parentElement.querySelector('[data-st]');
+  var startY = 0, pulling = false, armed = false, busy = false;
+
+  var TXT = { pull: '下拉刷新', ready: '松手刷新', loading: '正在刷新…', done: '列表已是最新' };
+
+  function paint(state, p) {
+    if (p == null) p = (state === 'loading' || state === 'done') ? 1 : 0;
+    ptr.className = 'ptr ' + kind + ' ' + state + (state === 'idle' ? '' : ' on');
+    st.textContent = '状态：' + state + ' · 进度 ' + Math.round(p * 100) + '%';
+    if (kind === 'linetxt') {
+      var bar = ptr.querySelector('i');
+      bar.style.width = (state === 'idle' ? 0 : p * 100) + '%';
+      ptr.querySelector('span').textContent = TXT[state] || '';
+    } else if (kind === 'linedot') {
+      var bar2 = ptr.querySelector('.trk i'), knob = ptr.querySelector('.knob');
+      var w = ptr.clientWidth || scr.clientWidth;
+      bar2.style.width = (state === 'idle' ? 0 : p * 100) + '%';
+      knob.style.transform = 'translateX(' + Math.max(9, Math.min(w - 9, p * w)) + 'px)';
+    } else if (kind === 'line') {
+      var bar1 = ptr.querySelector('i');
+      if (state === 'pull' || state === 'ready') bar1.style.width = (p * 100) + '%';
+      else if (state === 'idle') bar1.style.width = '0';
+    } else if (kind === 'arc') {
+      var c = ptr.querySelector('circle'), len = 56.5;
+      if (state === 'pull' || state === 'ready') c.style.strokeDasharray = (len * p) + ' ' + len;
+    } else if (kind === 'dot') {
+      var a = ptr.querySelector('.arrow');
+      if (state === 'pull' || state === 'ready') a.style.transform = 'rotate(' + Math.round((state === 'ready' ? 180 : p * 180)) + 'deg)';
+    } else if (kind === 'flower') {
+      if (state === 'pull' || state === 'ready') ptr.style.opacity = String(Math.min(1, 0.25 + p * 0.75));
+      else ptr.style.opacity = '';
+    }
+  }
+
+  scr.addEventListener('pointerdown', function (e) {
+    if (busy) return;
+    startY = e.clientY; pulling = true; armed = false;
+    try { scr.setPointerCapture(e.pointerId); } catch (x) {}
+  });
+  scr.addEventListener('pointermove', function (e) {
+    if (!pulling) return;
+    var dy = Math.max(0, e.clientY - startY);
+    var px = rubber(dy), p = Math.min(1, px / TRIG);
+    page.style.transition = 'none';
+    page.style.transform = 'translateY(' + px + 'px)';
+    var ready = px > TRIG;
+    if (ready && !armed) armed = true; else if (!ready) armed = false;
+    paint(ready ? 'ready' : 'pull', p);
+  });
+  var end = async function () {
+    if (!pulling) return;
+    pulling = false;
+    var go = armed; armed = false;
+    page.style.transition = 'transform .26s cubic-bezier(.2,.8,.2,1)';
+    if (!go) { page.style.transform = ''; paint('idle'); return; }
+    busy = true;
+    page.style.transform = 'translateY(' + HOLD + 'px)';
+    paint('loading');
+    await sleep(1200);
+    paint('done');
+    await sleep(700);
+    page.style.transform = '';
+    paint('idle');
+    busy = false;
+  };
+  scr.addEventListener('pointerup', end);
+  scr.addEventListener('pointercancel', end);
+  paint('idle');
+});
+</script>
+</body>
+</html>

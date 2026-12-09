@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>左右滑对称 · 弹簧预览</title>
+<style>
+:root{--bg:#f6f7f9;--fg:#15171b;--muted:#6b7280;--card:#fff;--line:#e5e7eb;--acc:#2563eb;--chip:#eceef2}
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--chip:#242830}}
+*{box-sizing:border-box}
+body{font:16px/1.5 -apple-system,"PingFang SC","Noto Sans SC",sans-serif;margin:0;background:var(--bg);color:var(--fg)}
+.wrap{max-width:430px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}
+.tip{font-size:12px;color:var(--muted);padding:8px 14px 0;line-height:1.6}
+.hd{height:46px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;font-weight:600;font-size:15px}
+.hd span{font-size:11px;color:var(--muted);font-weight:400}
+
+/* ===== 卡片堆叠：当前卡 + 2 张底卡，固定高度 ===== */
+.stack{position:relative;height:336px;margin:6px 14px 0;touch-action:pan-y;flex:0 0 auto}
+.card{position:absolute;left:0;right:0;top:0;height:300px;background:var(--card);border:1px solid var(--line);border-radius:18px;
+  padding:20px 18px;overflow:hidden;box-shadow:0 2px 6px rgba(0,0,0,.07);will-change:transform;cursor:grab;user-select:none;-webkit-user-select:none}
+.card:active{cursor:grabbing}
+.card[data-depth="0"]{z-index:3}
+.card[data-depth="1"]{z-index:2;transform:translateY(18px) scale(.945);opacity:.85}
+.card[data-depth="2"]{z-index:1;transform:translateY(36px) scale(.89);opacity:.6}
+.meta{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);gap:8px}
+.word{font-size:34px;font-weight:700;letter-spacing:.2px;margin:8px 0 14px;word-break:break-word}
+.word .sd{color:var(--muted);font-weight:400;font-style:normal;margin:0 .04em;opacity:.55}
+.ipa{font-size:17px;font-weight:500;letter-spacing:.2px;color:var(--muted)}
+.def{margin-top:18px;font-size:17px;line-height:1.55;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.def .pos{color:var(--muted);font-size:14px;font-weight:400;margin-right:10px;letter-spacing:.2px}
+.def .mk{color:var(--acc);font-weight:700;margin-right:3px}
+.def .gap{display:inline-block;width:12px}
+.ex{margin-top:14px;font-style:italic;font-size:15px;line-height:1.55;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+
+/* ===== 调试面板 ===== */
+.dbg{margin:12px 14px 0;padding:10px 12px;background:var(--chip);border-radius:12px;font:12px/1.7 ui-monospace,Menlo,monospace;color:var(--muted)}
+.dbg b{color:var(--fg)}
+.dbg .bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin:4px 0 2px}
+.dbg .bar i{display:block;height:100%;background:var(--acc);width:0}
+.btns{display:flex;gap:8px;margin:10px 14px 0}
+.btns button{flex:1;height:40px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:14px;cursor:pointer}
+.btns button:active{background:var(--chip)}
+.foot{flex:1}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="tip">左滑：当前卡飞出、下一张从卡堆弹出。<br>右滑：当前卡压回卡堆、上一张沿原路飞回（两个动作镜像同步）。<br>拖到一半松手后再抓回来拖 —— 弹簧不会跳。</div>
+  <div class="hd">对称滑动预览 <b style="color:var(--acc)">v5</b><span id="cnt"></span></div>
+  <div class="stack" id="stack"></div>
+  <div class="dbg">
+    <div>当前卡：<b id="dCur"></b>　方向：<b id="dDir"></b></div>
+    <div>进度 p = <b id="dP"></b>　速度 v = <b id="dV"></b></div>
+    <div class="bar"><i id="dBar"></i></div>
+    <div id="dState"></div>
+  </div>
+  <div class="btns">
+    <button id="bLeft">← 左滑（下一个）</button>
+    <button id="bRight">右滑（上一个）→</button>
+  </div>
+  <div class="foot"></div>
+</div>
+
+<script>
+var WORDS = [
+  { w: 'conference', syl: ['con','fer','ence'], ipa: '/ˈkɑːn.fɚ.əns/', pos: 'noun', s: '7 天',
+    zh: ['（通常持续几天的大型正式）会议，研讨会', '体育协会（或联合会）'], ex: 'The conference was attended by 500 delegates.' },
+  { w: 'author', syl: ['au','thor'], ipa: '/ˈɑː.θɚ/', pos: 'noun', s: '14 天',
+    zh: ['著者；作者；作家', '（尤指计划或思想的）创造者，发起人'], ex: 'She is the author of three best-selling novels.' },
+  { w: 'bright', syl: ['bright'], ipa: '/braɪt/', pos: 'adjective', s: '10 天',
+    zh: ['光线充足的；明亮的', '鲜艳夺目的', '有希望的'], ex: 'The room was bright and airy.' },
+  { w: 'colleague', syl: ['col','league'], ipa: '/ˈkɑː.liːɡ/', pos: 'noun', s: '21 天',
+    zh: ['同事；同僚；同人'], ex: 'She discussed the plan with her colleagues.' },
+  { w: 'classical', syl: ['clas','si','cal'], ipa: '/ˈklæs.ɪ.kᵊl/', pos: 'adjective', s: '9 天',
+    zh: ['古典音乐的', '古典的；经典的；传统的'], ex: 'He plays classical guitar.' }
+];
+var N = WORDS.length, cur = 0;
+var FLY_X = -520, FLY_R = -14;          // 左滑飞出的落点（负值 = 左侧）
+var STACK_Y = 18, STACK_S = 0.055;      // 底卡1 的静止姿态（下移 18px、缩到 .945）
+var THRESH = 0.3, VEL = 0.6;
+
+var stack = document.getElementById('stack');
+var esc = function (s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+var MARK = ['①', '②', '③'];
+
+function cardHtml(d, idx) {
+  var w = d.syl.length > 1 ? d.syl.map(esc).join('<i class="sd">·</i>') : esc(d.w);
+  var def = '<b class="pos">' + esc(d.pos) + '</b>' + d.zh.map(function (z, i) {
+    return (d.zh.length > 1 ? '<b class="mk">' + MARK[i] + '</b>' : '') + esc(z);
+  }).join('<i class="gap"></i>');
+  return '<div class="meta"><span>全部 ' + (idx + 1) + ' / ' + N + '</span><span>记忆稳定性 ' + d.s + ' · 回忆率 90%</span></div>'
+    + '<div class="word">' + w + '</div>'
+    + '<div class="ipa">' + esc(d.w) + '  ' + esc(d.ipa) + '</div>'
+    + '<div class="def">' + def + '</div>'
+    + (d.ex ? '<div class="ex">' + esc(d.ex) + '</div>' : '');
+}
+
+// 三层：当前卡（depth 0）+ 下面两张底卡（depth 1 / 2）
+function render() {
+  var html = '';
+  for (var k = 0; k < 3; k++) html += '<div class="card" data-depth="' + k + '">' + cardHtml(WORDS[(cur + k) % N], (cur + k) % N) + '</div>';
+  stack.innerHTML = html;
+  bind();
+  document.getElementById('cnt').textContent = WORDS[cur].w + ' · ' + (cur + 1) + '/' + N;
+  document.getElementById('dCur').textContent = WORDS[cur].w;
+}
+
+/* ---------- 弹簧：一个进度值 p 驱动所有属性 ----------
+   p = 0  静止（两张卡都在原位）
+   p = 1  完成（当前卡已飞出/压回，另一张已弹出/飞回）
+   拖拽时 p 直接跟手；松手后弹簧接管（带速度，中途可再抓回来，不跳） */
+var S = { p: 0, v: 0, target: 0, dir: 0, running: false, dragging: false };
+var K = 260, C = 26;                     // 弹簧刚度 / 阻尼
+
+function apply() {
+  var p = S.p, q = 1 - p;
+  var now = stack.querySelector('.card[data-depth="0"]');
+  var g1 = stack.querySelector('.card[data-depth="1"]');
+  if (!now || !g1) return;
+  if (S.dir === 0) {
+    // 中性：两张卡都在静止姿态（切词后 / 没拖够回弹后）
+    now.style.transform = ''; now.style.opacity = '';
+    g1.style.transform = ''; g1.style.opacity = '';
+  } else if (S.dir < 0) {
+    // 左滑：当前卡向左飞出，下一张从卡堆弹出
+    now.style.transform = 'translateX(' + (FLY_X * p) + 'px) rotate(' + (FLY_R * p) + 'deg)';
+    now.style.opacity = String(Math.max(0, 1 - p * 1.2));
+    g1.style.transform = 'translateY(' + (STACK_Y * q) + 'px) scale(' + (1 - STACK_S * q) + ')';
+    g1.style.opacity = String(0.85 + 0.15 * p);
+  } else {
+    // 右滑：当前卡压回卡堆，上一张沿飞出路径原路飞回 —— 两个动作严格镜像
+    now.style.transform = 'translateY(' + (STACK_Y * p) + 'px) scale(' + (1 - STACK_S * p) + ')';
+    g1.style.transform = 'translateX(' + (FLY_X * q) + 'px) rotate(' + (FLY_R * q) + 'deg)';
+    g1.style.opacity = String(Math.max(0, 1 - q * 1.2));
+  }
+  document.getElementById('dP').textContent = p.toFixed(3);
+  document.getElementById('dV').textContent = S.v.toFixed(2);
+  document.getElementById('dBar').style.width = (Math.min(1, Math.max(0, p)) * 100) + '%';
+  document.getElementById('dDir').textContent = S.dir < 0 ? '左滑（下一个）' : S.dir > 0 ? '右滑（上一个）' : '—';
+}
+
+// 右滑准备：飞回来的那张必须是「上一张」，而且要盖在当前卡上面（当前卡才是退回卡堆的那张）
+function prepRight() {
+  var g1 = stack.querySelector('.card[data-depth="1"]');
+  if (!g1) return;
+  var pi = (cur - 1 + N) % N;
+  g1.innerHTML = cardHtml(WORDS[pi], pi);
+  g1.style.zIndex = '4';                 // 当前卡 z-index 3 → 上一张盖在上面
+}
+function restoreG1() {                    // 没拖够 / 切词后：底卡1 恢复成「下一张」并回到下层
+  var g1 = stack.querySelector('.card[data-depth="1"]');
+  if (!g1) return;
+  g1.innerHTML = cardHtml(WORDS[(cur + 1) % N], (cur + 1) % N);
+  g1.style.zIndex = '';
+}
+
+var last = 0;
+function tick(now) {
+  if (!S.running) return;
+  var dt = Math.min(0.032, (now - last) / 1000 || 0.016); last = now;
+  if (!S.dragging) {
+    var a = -K * (S.p - S.target) - C * S.v;
+    S.v += a * dt; S.p += S.v * dt;
+    if (Math.abs(S.p - S.target) < 0.002 && Math.abs(S.v) < 0.02) {      // 收敛
+      S.p = S.target; S.v = 0;
+      apply();
+      if (S.target === 1) { commit(); return; }   // 切词：p 已到位，新卡片原地就位
+      S.running = false;
+      document.getElementById('dState').textContent = '已回弹归位';
+      return;
+    }
+  }
+  apply();
+  requestAnimationFrame(tick);
+}
+function start() { if (!S.running) { S.running = true; last = performance.now(); requestAnimationFrame(tick); } }
+
+// 切词：p 到 1 时两张卡都已到位（当前卡已飞出/压回，另一张已弹出/飞回），
+// 直接换新词并把 p 归零 —— 新卡片原地就位，**不要**再从 p=1 弹回，
+// 否则左滑时 p=1 对应「左侧屏幕外」，新卡片会从左边飞进来。
+function commit() {
+  var d = S.dir;
+  cur = (cur + (d < 0 ? 1 : -1) + N) % N;
+  render();
+  S.dir = 0; S.target = 0; S.p = 0; S.v = 0; S.running = false;
+  apply();
+  document.getElementById('dState').textContent = '已切词 → 新卡片原地就位';
+}
+
+function bind() {
+  var now = stack.querySelector('.card[data-depth="0"]');
+  if (!now) return;
+  var x0 = 0, t0 = 0, dx = 0, moved = false, p0 = 0;
+  now.addEventListener('pointerdown', function (e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    S.dragging = true; moved = false; dx = 0;
+    x0 = e.clientX; t0 = performance.now();
+    p0 = S.p;                                   // 从当前姿态接手（弹簧中途也能抓）
+    S.v = 0;
+    try { now.setPointerCapture(e.pointerId); } catch (x) {}
+    document.getElementById('dState').textContent = '拖拽中（p 跟手）';
+    start();
+  });
+  now.addEventListener('pointermove', function (e) {
+    if (!S.dragging) return;
+    dx = e.clientX - x0;
+    if (!moved && Math.abs(dx) < 8) return;
+    if (!moved) { moved = true; S.dir = dx < 0 ? -1 : 1; if (S.dir > 0) prepRight(); }
+    var w = now.getBoundingClientRect().width;
+    // 拖拽进度：左拖 → p 0→1；右拖 → p 0→1（方向由 dir 决定用哪套映射）
+    S.p = Math.max(0, Math.min(1, p0 + (S.dir < 0 ? -dx : dx) / w));
+    S.v = 0;
+  });
+  var end = function () {
+    if (!S.dragging) return;
+    S.dragging = false;
+    var v = dx / Math.max(1, performance.now() - t0);
+    var w = now.getBoundingClientRect().width;
+    var go = Math.abs(dx) > w * THRESH || Math.abs(v) > VEL;
+    S.target = go ? 1 : 0;
+    S.v = (S.dir < 0 ? -v : v) / w * 6;          // 把手势速度带进弹簧
+    if (!go) {                                    // 没拖够：回弹到中性状态
+      if (S.dir > 0) restoreG1();                 // 上一张退回去，底卡1 恢复成下一张
+      S.dir = 0;
+    }
+    document.getElementById('dState').textContent = go ? '松手 → 弹簧完成切词' : '松手 → 弹簧回弹';
+    start();
+  };
+  now.addEventListener('pointerup', end);
+  now.addEventListener('pointercancel', end);
+}
+
+// 按钮：用同一个弹簧跑
+function swipe(dir) {
+  if (S.dragging) return;
+  if (dir > 0) prepRight();
+  S.dir = dir; S.target = 1; S.v = 0;
+  document.getElementById('dState').textContent = '按钮触发 → 弹簧完成切词';
+  start();
+}
+document.getElementById('bLeft').onclick = function () { swipe(-1); };
+document.getElementById('bRight').onclick = function () { swipe(1); };
+
+render();
+apply();
+</script>
+</body>
+</html>
