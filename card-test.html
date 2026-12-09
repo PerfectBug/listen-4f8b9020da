@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>词卡间距对比</title>
+<style>
+:root{--bg:#f6f7f9;--fg:#15171b;--muted:#6b7280;--card:#fff;--line:#e5e7eb;--acc:#2563eb;--chip:#eceef2;--cur:#e6eefc;--ok:#16a34a}
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--chip:#242830;--cur:#1e2a3e;--ok:#4ade80}}
+*{box-sizing:border-box}
+body{font:16px/1.5 -apple-system,"PingFang SC","Noto Sans SC",sans-serif;margin:0;padding:16px;background:var(--bg);color:var(--fg)}
+h1{font-size:18px;margin:0 0 4px}
+p{color:var(--muted);font-size:13px;margin:0 0 12px}
+.bar{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+.bar button{border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:999px;padding:7px 14px;font-size:13px;cursor:pointer}
+.bar button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.cols{display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap}
+.col{display:flex;flex-direction:column;gap:8px}
+.lbl{font-size:14px;font-weight:600}
+.lbl small{display:block;font-weight:400;color:var(--muted);font-size:12px;margin-top:2px}
+.screen{width:var(--w,390px);background:var(--bg);border:1px solid var(--line);border-radius:20px;overflow:hidden;transition:width .2s}
+.hd{height:50px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;font-weight:600;font-size:15px}
+.hd span{font-size:11px;color:var(--muted);font-weight:400}
+
+/* ===== 词卡：旧版（线上 v47）===== */
+.now{margin:6px 14px 0;background:var(--card);border:1px solid var(--line);border-radius:18px;position:relative}
+.old .now{padding:14px 16px 14px}
+.old .meta{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);gap:8px}
+.old .word{font-size:34px;font-weight:700;letter-spacing:.2px;margin:6px 0 3px;word-break:break-word}
+.old .ipa{font-size:14px;color:var(--muted)}
+.old .def{margin-top:8px;font-size:16px;line-height:1.42;min-height:2.84em}
+.old .ex{margin-top:4px;font-style:italic;font-size:14px;line-height:1.42;min-height:2.84em;color:var(--fg)}
+
+/* ===== 词卡：新版（建议）===== */
+.new .now{padding:20px 18px 20px}
+.new .meta{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);gap:8px}
+.new .word{font-size:34px;font-weight:700;letter-spacing:.2px;margin:8px 0 6px;word-break:break-word}
+.new .ipa{font-size:14px;color:var(--muted)}
+.new .def{margin-top:18px;font-size:17px;line-height:1.55;min-height:3.1em}
+.new .ex{margin-top:14px;font-style:italic;font-size:15px;line-height:1.55;min-height:3.1em;color:var(--fg)}
+
+/* 义项序号：加粗 + 主题色；义项之间留空隙（线上已生效） */
+.def .mk{color:var(--acc);font-weight:700;margin-right:3px}
+.def .gap{display:inline-block;width:12px}
+
+/* 列表 */
+.list{margin-top:8px;border-top:1px solid var(--line)}
+.list .li{display:flex;align-items:center;gap:10px;height:44px;padding:0 16px;border-bottom:1px solid var(--line);font-size:15px}
+.list .li .n{width:42px;color:var(--muted);font-size:13px;text-align:right}
+.list .li .w{flex:1;font-weight:500}
+.list .li .s{color:var(--muted);font-size:13px}
+.list .li.cur{background:var(--cur)}
+.pb{height:70px;display:grid;place-items:center;font-size:12px;color:var(--muted);border-top:1px solid var(--line);margin-top:8px}
+.note{font-size:12px;color:var(--muted);line-height:1.7;max-width:var(--w,390px)}
+.note b{color:var(--fg);font-weight:600}
+.diff{background:var(--cur);border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.7;margin-bottom:14px;max-width:820px}
+.diff b{color:var(--acc)}
+</style>
+</head>
+<body>
+<h1>词卡间距对比</h1>
+<p>同一个词（architect，3 条义项 + 例句），左边是线上现在，右边是按设计规范调整后。</p>
+<div class="bar">
+  <button data-w="390" class="on">390 × 844（iPhone）</button>
+  <button data-w="360">360 × 640（小屏）</button>
+  <button data-w="412">412 × 915（大屏）</button>
+</div>
+<div class="diff">
+  调整项：内边距 <b>14 → 20px</b> · 单词下间距 <b>3 → 6px</b> · 义项上间距 <b>8 → 18px</b> · 例句上间距 <b>4 → 14px</b> · 行高 <b>1.42 → 1.55</b> · 义项字号 <b>16 → 17px</b> · 例句字号 <b>14 → 15px</b>
+</div>
+
+<div class="cols">
+  <div class="col old">
+    <div class="lbl">现在（线上 v47）<small>词卡高度 <span id="hOld">—</span></small></div>
+    <div class="screen">
+      <div class="hd">Anki 听词<span>列表更新于 今天 09:57</span></div>
+      <div class="now">
+        <div class="meta"><span>全部 13 / 47</span><span>记忆稳定性 14 天 · 回忆率 88%</span></div>
+        <div class="word">architect</div>
+        <div class="ipa">/ˈɑːr.kə.tekt/ · noun</div>
+        <div class="def"><b class="mk">①</b>建筑师<i class="gap"></i><b class="mk">②</b>设计师；缔造者；创造者<i class="gap"></i><b class="mk">③</b>架构师</div>
+        <div class="ex">The house was designed by architect Louis Kahn.</div>
+      </div>
+      <div class="list">
+        <div class="li cur"><span class="n">12</span><span class="w">architect</span><span class="s">14 天</span></div>
+        <div class="li"><span class="n">13</span><span class="w">ancient</span><span class="s">6 天</span></div>
+        <div class="li"><span class="n">14</span><span class="w">accident</span><span class="s">2.3 天</span></div>
+        <div class="li"><span class="n">15</span><span class="w">achieve</span><span class="s">2.3 天</span></div>
+        <div class="li"><span class="n">16</span><span class="w">actually</span><span class="s">2.3 天</span></div>
+      </div>
+      <div class="pb">播放区</div>
+    </div>
+    <div class="note"><b>问题</b>：组内间距（3–8px）和组间间距（8px/4px）几乎一样大，四块内容挤成一坨，没有分组感；内边距 14px 贴着边；行高 1.42 中文偏挤。</div>
+  </div>
+
+  <div class="col new">
+    <div class="lbl">建议<small>词卡高度 <span id="hNew">—</span></small></div>
+    <div class="screen">
+      <div class="hd">Anki 听词<span>列表更新于 今天 09:57</span></div>
+      <div class="now">
+        <div class="meta"><span>全部 13 / 47</span><span>记忆稳定性 14 天 · 回忆率 88%</span></div>
+        <div class="word">architect</div>
+        <div class="ipa">/ˈɑːr.kə.tekt/ · noun</div>
+        <div class="def"><b class="mk">①</b>建筑师<i class="gap"></i><b class="mk">②</b>设计师；缔造者；创造者<i class="gap"></i><b class="mk">③</b>架构师</div>
+        <div class="ex">The house was designed by architect Louis Kahn.</div>
+      </div>
+      <div class="list">
+        <div class="li cur"><span class="n">12</span><span class="w">architect</span><span class="s">14 天</span></div>
+        <div class="li"><span class="n">13</span><span class="w">ancient</span><span class="s">6 天</span></div>
+        <div class="li"><span class="n">14</span><span class="w">accident</span><span class="s">2.3 天</span></div>
+        <div class="li"><span class="n">15</span><span class="w">achieve</span><span class="s">2.3 天</span></div>
+        <div class="li"><span class="n">16</span><span class="w">actually</span><span class="s">2.3 天</span></div>
+      </div>
+      <div class="pb">播放区</div>
+    </div>
+    <div class="note"><b>改动</b>：内边距 20px、组内 6px、跨组 14–18px，组间明显大于组内；行高 1.55；义项 17px、例句 15px。词卡长高约 <span id="dH">—</span>，列表相应短一截。</div>
+  </div>
+</div>
+
+<script>
+function measure() {
+  var o = document.querySelector('.old .now').getBoundingClientRect().height;
+  var n = document.querySelector('.new .now').getBoundingClientRect().height;
+  document.getElementById('hOld').textContent = Math.round(o) + 'px';
+  document.getElementById('hNew').textContent = Math.round(n) + 'px';
+  document.getElementById('dH').textContent = Math.round(n - o) + 'px';
+}
+document.querySelectorAll('.bar button').forEach(function (b) {
+  b.onclick = function () {
+    document.querySelectorAll('.bar button').forEach(function (x) { x.classList.remove('on'); });
+    this.classList.add('on');
+    document.documentElement.style.setProperty('--w', this.dataset.w + 'px');
+    setTimeout(measure, 260);
+  };
+});
+measure();
+window.addEventListener('resize', measure);
+</script>
+</body>
+</html>

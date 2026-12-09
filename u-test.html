@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>拼读字母 U 颤音对比</title>
+<style>
+body{font:16px/1.5 -apple-system,"PingFang SC","Noto Sans SC",sans-serif;margin:0;padding:16px;background:#f6f7f9;color:#15171b}
+h1{font-size:18px;margin:0 0 4px}
+p{color:#6b7280;font-size:13px;margin:0 0 12px}
+h2{font-size:14px;margin:20px 0 8px;color:#2563eb}
+.row{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:10px 12px;margin-bottom:8px}
+.row b{font-size:15px}
+.row small{display:block;color:#6b7280;font-size:12px;margin-bottom:6px}
+audio{width:100%;height:36px}
+.tip{background:#e6eefc;border-radius:10px;padding:10px 12px;font-size:13px;color:#1e3a8a;margin-bottom:16px}
+</style>
+</head>
+<body>
+<h1>拼读字母 U 颤音对比</h1>
+<p>逐个点播放，听哪个最不抖，然后把编号告诉我，我按那个改线上。</p>
+<div class="tip">你的反馈：1–4（Michelle 音色的 U）都抖，5（Aria）不抖、6（Ana）不抖但音色不行。<br>
+所以新增了 <b>E / F / G / H</b>：<b>只把 U 换成 Aria</b>（E、G）vs <b>拼读全部字母都换 Aria</b>（F、H）。听一下哪种更自然，告诉我编号。</div>
+
+<h2>单个字母 U</h2>
+<div id="u"></div>
+
+<h2>完整拼读</h2>
+<div id="w"></div>
+
+<script>
+var U = [
+  ['1', '线上旧版（无平滑）', 'u1_old'],
+  ['2', '默认语速 + 平滑', 'u2_flat'],
+  ['3', '放慢 -25% + 平滑（线上当前）', 'u3_slow25'],
+  ['4', '放慢 -30% + 平滑', 'u4_slow30'],
+  ['5', 'Aria 音色', 'u5_aria'],
+  ['6', 'Ana 音色 -10%', 'u6_ana']
+];
+var W = [
+  ['A', 'curly 旧版（Michelle）', 'curly_old'],
+  ['B', 'curly 上一版（U 放慢 -25%）', 'curly_new'],
+  ['C', 'audience 旧版（Michelle）', 'audience_old'],
+  ['D', 'audience 上一版（U 放慢 -25%）', 'audience_new'],
+  ['E', 'curly · 只 U 用 Aria', 'curly_u_aria'],
+  ['F', 'curly · 全部字母用 Aria', 'curly_all_aria'],
+  ['G', 'audience · 只 U 用 Aria', 'audience_u_aria'],
+  ['H', 'audience · 全部字母用 Aria', 'audience_all_aria']
+];
+function row(el, it) {
+  var d = document.createElement('div');
+  d.className = 'row';
+  var b = document.createElement('b');
+  b.textContent = it[0] + ' · ' + it[1];
+  var s = document.createElement('small');
+  s.textContent = it[2] + '.mp3';
+  var a = document.createElement('audio');
+  a.controls = true; a.preload = 'none';
+  a.src = 'u-test/' + it[2] + '.mp3';
+  d.appendChild(b); d.appendChild(s); d.appendChild(a);
+  el.appendChild(d);
+}
+U.forEach(function (x) { row(document.getElementById('u'), x); });
+W.forEach(function (x) { row(document.getElementById('w'), x); });
+</script>
+</body>
+</html>

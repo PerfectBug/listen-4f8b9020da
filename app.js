@@ -1,0 +1,1648 @@
+'use strict';
+/* ---------- 存储 ---------- */
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('al.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('al.' + k, JSON.stringify(v)); } catch (e) {} },
+};
+const APP_VERSION = 'v103';                    // 前端版本：改前端就 +1，方便确认手机上拿到的是哪一版
+const DATA = 'data/';                       // GitHub Pages 相对路径，无访问码 / key 门槛
+const clipUrl = h => DATA + 'a/v' + ((M && M.audio_version) || '0') + '/' + h + '.mp3';   // 版本号进路径
+
+const DEFAULTS = { reps: 0, def: false, ex: false, gap: 0, rate: 1, loop: true, hide: false, resumeState: true, msCard: true };   // reps=0 跟随清单的 play 规则   // 片段自带词间停顿，gap 是额外停顿   // msCard=false：不注册媒体会话，灵动岛/锁屏不再出现播放卡片
+const S = Object.assign({}, DEFAULTS, store.get('settings_v3', {}));
+const positions = store.get('pos', {});   // 每个列表各自记住的位置 {id, after:[后续单词], t}
+let M = null;                              // 当前清单
+const lists = new Map();
+let curKey = store.get('list', 'all');
+let curId = null;
+let manualReveal = false;
+let blindOn = false;                        // 先听后看：单词卡和列表一起遮
+function setBlind(on) {
+  if (blindOn === on) return;
+  blindOn = on;
+  const n = $('now'), app = $('app'), t = $('lhTitle');
+  if (n) n.classList.toggle('hidden', on);
+  if (app) app.classList.toggle('blind', on);
+  if (t) {
+    if (on) t.textContent = '先听后看 · 点按显示';
+    else { const l = lists.get(curKey); if (l) t.textContent = l.name + ' · ' + l.ids.length + ' 词'; }
+  }
+  updateMediaSession();
+}
+function revealNow() {                      // 点单词卡或列表：先揭示当前词，不切词
+  if (!S.hide || !blindOn) return false;
+  manualReveal = true;
+  setBlind(false);
+  return true;
+}
+let sleepAt = 0;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const audio = document.createElement('audio');
+audio.preload = 'auto';
+document.body.appendChild(audio);
+let statusTimer = 0;
+function status(msg, sticky) {
+  $('status').textContent = msg || '';
+  clearTimeout(statusTimer);
+  if (msg && !sticky) statusTimer = setTimeout(() => { $('status').textContent = ''; }, 6000);
+}
+
+/* ---------- 位置：按单词 ID 记忆，列表更新后仍能找回 ---------- */
+function locateIn(key) {
+  const L = lists.get(key);
+  if (!L || !L.ids.length) return null;
+  const p = positions[key];
+  if (!p) return L.ids[0];
+  if (L.index.has(p.id)) return p.id;
+  for (const a of p.after || []) if (L.index.has(a)) return a;   // 上次那个词已不在本档：接着它后面的词
+  return L.ids[0];
+}
+function savePos(key, id) {
+  const L = lists.get(key);
+  if (!L || !id) return;
+  const i = L.index.get(id);
+  const after = i == null ? ((positions[key] && positions[key].after) || []) : L.ids.slice(i + 1, i + 301);
+  positions[key] = { id, after, t: Date.now() };
+  store.set('pos', positions);
+}
+let sessionOrder = [];
+function nextOf(id) {
+  const L = lists.get(curKey);
+  if (!L || !L.ids.length) return null;
+  let i = L.index.get(id);
+  if (i == null) {                      // 播放途中列表更新、这个词移出了本档
+    const j = sessionOrder.indexOf(id);
+    for (let k = j + 1; j >= 0 && k < sessionOrder.length; k++) if (L.index.has(sessionOrder[k])) return sessionOrder[k];
+    return L.ids[0];
+  }
+  i += 1;
+  if (i >= L.ids.length) return S.loop ? L.ids[0] : null;
+  return L.ids[i];
+}
+function prevOf(id) {
+  const L = lists.get(curKey);
+  if (!L || !L.ids.length) return null;
+  const i = L.index.get(id);
+  if (i == null || i === 0) return L.ids[i == null ? 0 : (S.loop ? L.ids.length - 1 : 0)];
+  return L.ids[i - 1];
+}
+
+/* ---------- 音频片段 ---------- */
+const silenceSet = new Set();
+const memCache = new Map();
+/* ---------- 本地缓存容量：最多「列表长度 × 2」个片段（静音片段常驻不计入）；
+   空间不够时先清不在列表里的，再清最久没用的（按最后使用时间） ---------- */
+let clipT = store.get('clipT', {});            // {片段哈希: 最后使用时间}
+function clipHash(url) { const m = url.match(/\/([0-9a-f]{16})\.mp3$/); return m ? m[1] : null; }
+function touchClip(h) { if (h) { clipT[h] = Date.now(); store.set('clipT', clipT); } }
+function listHashes() {
+  const s = new Set();
+  if (M) for (const l of M.lists) for (const id of l.ids) { const w = M.words[id]; if (w) for (const h of wordHashes(w)) s.add(h); }
+  return s;
+}
+function clipCap() { return M ? new Set([].concat(...M.lists.map(l => l.ids))).size * 2 * 3 : 0; }   // 按词算：最多 2 倍词数，每词 3 个片段
+async function enforceClipCap(extra) {
+  if (!window.caches || !M) return;
+  try {
+    const c = await caches.open('clips');
+    const sil = new Set(Object.values(M.silence || {}));
+    const need = listHashes();
+    const items = [];
+    for (const r of await c.keys()) {
+      const h = clipHash(r.url);
+      if (!h || sil.has(h)) continue;
+      items.push({ r, h, t: clipT[h] || 0, inList: need.has(h) });
+    }
+    let total = items.length + (extra || 0);
+    const cap = clipCap();
+    if (total <= cap) return;
+    const order = items.filter(x => !x.inList).sort((x, y) => x.t - y.t)
+      .concat(items.filter(x => x.inList).sort((x, y) => x.t - y.t));
+    for (const x of order) {
+      if (total <= cap) break;
+      await c.delete(x.r);
+      delete clipT[x.h];
+      total--;
+    }
+    store.set('clipT', clipT);
+  } catch (e) { console.warn('enforceClipCap', e); }
+}
+async function cachePut(url, buf) {          // 主动写入缓存：首次访问时 SW 还没接管页面也能缓存
+  if (!window.caches) return;
+  try {
+    const c = await caches.open('clips');
+    if (!(await c.match(url))) {
+      await enforceClipCap(1);               // 空间不够先清理
+      await c.put(url, new Response(buf, { headers: { 'Content-Type': 'audio/mpeg' } }));
+    }
+    touchClip(clipHash(url));
+  } catch (e) { /* 缓存写不进去不影响播放 */ }
+}
+async function cacheGet(url) {
+  if (!window.caches) return null;
+  try {
+    const hit = await caches.open('clips').then(c => c.match(url));
+    if (!hit) return null;
+    touchClip(clipHash(url));               // 命中也算使用，刷新"最后使用时间"
+    return await hit.arrayBuffer();
+  } catch (e) { return null; }
+}
+async function getBuf(h) {
+  if (memCache.has(h)) return memCache.get(h);
+  const url = clipUrl(h);
+  let b = await cacheGet(url);                // 已有缓存直接用，不再联网
+  if (!b) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    b = await r.arrayBuffer();
+    cachePut(url, b);
+  }
+  if (silenceSet.has(h)) memCache.set(h, b);
+  return b;
+}
+function silEntry(ms) { const v = (M && M.silence || {})[ms]; return v && typeof v === 'object' ? v : { a: v, dur: (+ms) / 1000 }; }
+function silence(ms) {
+  const out = [];
+  let left = ms;
+  for (const u of [1000, 500, 250]) while (left >= u - 1) { out.push(silEntry(u).a); left -= u; }
+  return out;
+}
+function silDur(h) {                    // 用清单里静音片段的实际时长（mp3 编码会加帧填充）
+  const sil = (M && M.silence) || {};
+  for (const k in sil) if (silEntry(k).a === h) return silEntry(k).dur;
+  return 0;
+}
+/* ---------- 播放序列：三类片段（单词发音 / 中文解释 / 逐字母拼读）按清单的 play 规则排成
+   「单词×N → 中文 → 单词×N → 拼读 → 单词×N → 词间停顿」；改规则只改清单，不用重下音频 ---------- */
+function playRule() {
+  const P = (M && M.play) || {};
+  return {
+    reps: Math.max(1, Number(S.reps || P.reps || 3)),
+    stepGap: Number(P.step_gap_ms || 750),
+    wordGap: Number(P.word_gap_ms || 1000),
+    extraGap: Number(S.gap || 0),
+  };
+}
+function planUnits(id) {            // → { seq:[{h,dur}], steps:[[秒, 单元名]], total }
+  const w = M && M.words[id];
+  if (!w || !w.parts || !w.parts.word) return null;
+  const R = playRule(), P = w.parts;
+  const seq = [], steps = [];
+  let t = 0, n = 0, u = -1;
+  const sil = ms => { for (const h of silence(ms)) { const d = silDur(h); seq.push({ h, dur: d, u }); t += d; } };
+  const clip = c => { seq.push({ h: c.a, dur: c.dur, u }); t += c.dur; };
+  const begin = label => { steps.push([+t.toFixed(3), label]); u = steps.length - 1; };
+  const words = () => { for (let i = 0; i < R.reps; i++) { n++; begin('单词'); sil(R.stepGap); clip(P.word); } };   // 不带序号：避免误读成「第几个单词」
+  words();
+  if (P.zh) { begin('中文解释'); sil(R.stepGap); clip(P.zh); }
+  words();                                                              // 义项和第一个拼读之间先插一组单词
+  if (P.spell) { begin('逐字母拼读'); sil(R.stepGap); clip(P.spell); }
+  words();
+  if (P.spell) { begin('逐字母拼读'); sil(R.stepGap); clip(P.spell); }
+  words();
+  sil(R.wordGap + R.extraGap);          // 词间停顿是默认行为：不单独成单元、不进进度条（u 沿用上一个单元）
+  return { seq, steps, total: +t.toFixed(3) };
+}
+const BATCH = 3;                      // 每次把 3 个词合并成一个音频：词与词之间不换源，播放不中断
+async function buildBatch(ids) {      // → { blob, marks:[{id,start,reveal,end,steps}], ids }
+  const parts = [], marks = [];
+  let t = 0;
+  for (const id of ids) {
+    const plan = planUnits(id);
+    if (!plan) continue;
+    const bufs = await Promise.all(plan.seq.map(x => getBuf(x.h)));
+    const start = t;
+    parts.push(...bufs);
+    t += plan.total;
+    const revealStep = plan.steps.find(s => !/^单词/.test(s[1]));        // 单词全部听完才显示（先听后看）
+    marks.push({ id, start: +start.toFixed(3), reveal: start + (revealStep ? revealStep[0] : 0), end: +t.toFixed(3), total: plan.total, steps: plan.steps });
+  }
+  if (!parts.length) return null;
+  return { blob: new Blob(parts, { type: 'audio/mpeg' }), marks, ids: marks.map(m => m.id) };
+}
+/* 声明时间轴（各片段 dur 累加）与浏览器实际播放时长有偏差（拼接 mp3 每段会多出填充），
+   这里按「实际时长 / 声明时长」做比例校准，让进度、高亮、跳转都对齐真实播放位置。 */
+function curMark(t) {                   // 当前时间落在哪个词上（marks 用浏览器真实缓冲时间）
+  const ms = E.marks;
+  for (let i = ms.length - 1; i >= 0; i--) if (ms[i].start <= t + 0.05) return ms[i];
+  return ms[0] || null;
+}
+function nowMark() { return curMark(audio.currentTime); }
+function unitAt(mk, t) {                // 当前时间落在词内第几个单元
+  if (!mk || !mk.steps || !mk.steps.length) return null;
+  if (mk.segs && mk.segs.length) {       // 主引擎（MSE）：按片段真实时间，精确
+    let cur = mk.segs[0];
+    for (const sg of mk.segs) { if (sg.s <= t + 0.02) cur = sg; else break; }
+    return { steps: mk.steps, si: cur.u };
+  }
+  // 回退引擎（浏览器不支持 MediaSource）：按「实际 / 声明时长」比例映射到声明时间轴
+  const real = mk.end - mk.start;
+  const rel = (real > 0 && mk.total) ? (t - mk.start) / real * mk.total : (t - mk.start);
+  let si = 0;
+  for (let i = 0; i < mk.steps.length; i++) if (mk.steps[i][0] <= rel + 0.03) si = i;
+  return { steps: mk.steps, si };
+}
+function unitStart(mk, u) {             // 某个单元的起点
+  if (!mk) return 0;
+  if (mk.segs && mk.segs.length) { const sg = mk.segs.find(x => x.u === u); if (sg) return sg.s; }
+  const real = mk.end - mk.start;
+  return (real > 0 && mk.total) ? mk.start + mk.steps[u][0] / mk.total * real : mk.start + mk.steps[u][0];
+}
+function wordHashes(w) {
+  const hs = [];
+  if (w && w.parts) for (const k in w.parts) hs.push(w.parts[k].a);
+  return hs;
+}
+
+/* ---------- 播放引擎：每个词按序列合并成一个音频再播（整词就绪 → 后台/锁屏播放稳定） ---------- */
+const blobEngine = {
+  gen: 0, marks: [], started: false, ended: false, url: null, batchIds: [], nextBatch: null, prefetching: false, switching: false,
+  batchFrom(id) {
+    const out = [id];
+    let cur = id;
+    for (let i = 1; i < BATCH; i++) { const n = nextOf(cur); if (!n) break; out.push(n); cur = n; }
+    return out;
+  },
+  async start(id, autoplay = true) {
+    if (!id) return;
+    const gen = ++this.gen;
+    this.started = true; this.ended = false; this.loading = true;
+    sessionOrder = (lists.get(curKey) || { ids: [] }).ids;
+    let b = (this.nextBatch && this.nextBatch.ids[0] === id) ? this.nextBatch : null;
+    if (!b) { try { b = await buildBatch(this.batchFrom(id)); } catch (e) { b = null; } }
+    if (gen !== this.gen) { this.loading = false; return; }
+    if (!b) { this.loading = false; status('这些词的音频还没下载到手机', true); return; }
+    this.setBatch(b);
+    audio.playbackRate = S.rate;
+    if (autoplay) {
+      try { await audio.play(); } catch (e) { status('浏览器拦截了自动播放，请点一下播放继续'); }
+    }
+    this.fill();
+  },
+  setBatch(b) {
+    this.switching = true;                          // 换源会触发一次假 pause，忽略它
+    if (this.url) URL.revokeObjectURL(this.url);
+    this.url = URL.createObjectURL(b.blob);
+    audio.src = this.url;
+    this.marks = b.marks;
+    this.batchIds = b.ids;
+    this.nextBatch = null;
+    setTimeout(() => { this.switching = false; }, 300);
+  },
+  async fill() {                                    // 预取下一批并预先合并好
+    if (this.prefetching || !this.started || !this.batchIds.length) return;
+    this.prefetching = true;
+    try {
+      const nid = nextOf(this.batchIds[this.batchIds.length - 1]);
+      if (nid) { const b = await buildBatch(this.batchFrom(nid)); if (b) this.nextBatch = b; }
+    } catch (e) { /* 下次再试 */ } finally { this.prefetching = false; }
+  },
+  end() { const ms = this.marks; return ms.length ? ms[ms.length - 1].end : 0; },
+  start0() { return 0; },
+  markIndexAt(t) { const ms = this.marks; for (let i = ms.length - 1; i >= 0; i--) if (ms[i].start <= t + 0.05) return i; return ms.length ? 0 : -1; },
+  onEnded() {                                       // 整批播完 → 换下一批
+    const last = this.marks[this.marks.length - 1];
+    const nid = last ? nextOf(last.id) : null;
+    if (!nid) { this.ended = true; setPlaying(false); return; }
+    setCurrent(nid);                                // 先切词（进度立即回到第一个单元）
+    this.start(nid, true);
+  },
+  stop() {
+    this.gen++; this.started = false; this.marks = []; this.nextBatch = null; this.batchIds = [];
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+  },
+};
+/* ---------- 主引擎：MediaSource 连续追加，全程不换音频源 → 不会因换源被拦截，跨词自动播、后台不断 ---------- */
+const mseEngine = {
+  gen: 0, ms: null, sb: null, marks: [], nextId: null, ended: false, filling: false, started: false,
+  async start(id, autoplay = true) {
+    if (!id) return;
+    const gen = ++this.gen;
+    this.started = true; this.ended = false; this.loading = true;      // 构建期间不让旧的 timeupdate 抢切词
+    this.marks = []; this.nextId = id; this.sb = null;
+    sessionOrder = (lists.get(curKey) || { ids: [] }).ids;
+    const ms = new MediaSource();
+    this.ms = ms;
+    const url = URL.createObjectURL(ms);
+    audio.src = url;
+    await new Promise(res => ms.addEventListener('sourceopen', res, { once: true }));
+    URL.revokeObjectURL(url);
+    if (gen !== this.gen) { this.loading = false; return; }
+    this.sb = ms.addSourceBuffer('audio/mpeg');
+    this.sb.mode = 'sequence';
+    await this.fill(gen, 8);                       // 先把当前词填进来
+    this.loading = false;
+    if (gen !== this.gen) return;
+    audio.playbackRate = S.rate;
+    if (autoplay) {
+      try { await audio.play(); } catch (e) { status('浏览器拦截了自动播放，请点一下播放继续'); }
+    }
+    this.fill(gen);
+  },
+  end() { const b = this.sb && this.sb.buffered; return b && b.length ? b.end(b.length - 1) : 0; },
+  start0() { const b = this.sb && this.sb.buffered; return b && b.length ? b.start(0) : 0; },
+  op(fn) {
+    const sb = this.sb;
+    return new Promise((res, rej) => {
+      const off = () => { sb.removeEventListener('updateend', ok); sb.removeEventListener('error', er); };
+      const ok = () => { off(); res(); };
+      const er = () => { off(); rej(new Error('SourceBuffer error')); };
+      sb.addEventListener('updateend', ok);
+      sb.addEventListener('error', er);
+      try { fn(sb); } catch (e) { off(); rej(e); }
+    });
+  },
+  async fill(gen = this.gen, target = 180) {       // 缓冲目标 180 秒：后台定时器被节流也够用
+    if (this.filling || !this.sb || gen !== this.gen) return;
+    this.filling = true;
+    try {
+      while (gen === this.gen && !this.ended && this.end() - audio.currentTime < target) {
+        const id = this.nextId;
+        if (id == null) {
+          if (this.ms.readyState === 'open') this.ms.endOfStream();
+          this.ended = true;
+          break;
+        }
+        const plan = planUnits(id);
+        let bufs = null;
+        if (plan) { try { bufs = await Promise.all(plan.seq.map(x => getBuf(x.h))); } catch (e) { bufs = null; } }
+        if (gen !== this.gen) return;
+        if (!bufs) { this.nextId = nextOf(id); continue; }      // 取不到的词跳过
+        const segs = [];                                       // 逐片段记录浏览器真实的起止时间
+        for (let i = 0; i < plan.seq.length; i++) {
+          const s = this.end();
+          await this.op(sb => sb.appendBuffer(bufs[i]));
+          segs.push({ s, e: this.end(), u: plan.seq[i].u });
+        }
+        const start = segs[0].s, end = segs[segs.length - 1].e;
+        const revealSeg = segs.find(x => plan.steps[x.u] && !/^单词/.test(plan.steps[x.u][1]));
+        this.marks.push({ id, start, end, total: plan.total, steps: plan.steps, segs,
+                          reveal: revealSeg ? revealSeg.s : start });
+        this.nextId = nextOf(id);
+      }
+      const t = audio.currentTime;
+      if (gen === this.gen && t - this.start0() > 400) {         // 清掉播过的缓冲
+        await this.op(sb => sb.remove(0, t - 150));
+        this.marks = this.marks.filter(m => m.end > t - 150);
+      }
+    } catch (e) { console.warn('fill', e); } finally { this.filling = false; }
+  },
+  markIndexAt(t) { const ms = this.marks; for (let i = ms.length - 1; i >= 0; i--) if (ms[i].start <= t + 0.05) return i; return ms.length ? 0 : -1; },
+  onEnded() { this.ended = true; setPlaying(false); },          // 整条流播完
+  stop() {
+    this.gen++; this.started = false; this.marks = [];
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+  },
+};
+const MSE_OK = !!(window.MediaSource && MediaSource.isTypeSupported('audio/mpeg'));
+const E = MSE_OK ? mseEngine : blobEngine;
+
+
+
+/* ---------- 播放控制 ---------- */
+function setPlaying(p) {
+  $('play').classList.toggle('on', p);
+  if ('mediaSession' in navigator && S.msCard !== false) navigator.mediaSession.playbackState = p ? 'playing' : 'paused';
+  store.set('playing', !!p);          // 记住播放状态：下次打开/刷新时按它决定播不播
+}
+function togglePlay() {
+  if (!M || !curId) return;
+  if (!E.started) return E.start(curId);
+  if (audio.paused) {
+    if (E.ended) return E.start(curId);
+    audio.play().catch(() => E.start(curId));
+  } else audio.pause();
+}
+function playFrom(id, li) {
+  if (!id) return;
+  setCurrent(id, li);
+  E.start(id);
+}
+function jump(dir) {                        // 上一首/下一首：直接切到上一个/下一个单词
+  if (!M || !curId) return;
+  playFrom(dir > 0 ? (nextOf(curId) || lists.get(curKey).ids[0]) : prevOf(curId));   // 不要把 dir 当成列表项传下去
+}
+function setCurrent(id, li) {
+  if (!id || id === curId) return;
+  curId = id;
+  manualReveal = false;
+  savePos(curKey, id);
+  renderNow();
+  renderUnits();
+  showUnit(0);                 // 切词：从新单词的第一个单元开始，进度立即归位
+  // 切词不再播 cardIn 入场动画：滑动/按钮切词后卡片直接到位，不抖
+  highlight(autoScroll, li);
+  updateMediaSession(true);   // 切词：系统进度条（灵动岛/锁屏）回到当前词开头
+  prefetchAhead();
+}
+/* ---------- 列表自动滚动：播到哪个词就把它露出来；手动拖过列表就停，切回前台时恢复 ---------- */
+let autoScroll = true, userScrollIntent = false, pullActive = false;
+(function () {
+  const listEl = $('listwrap');          // 滚动容器（分档标签吸顶在它顶部）
+  if (!listEl) return;
+  listEl.addEventListener('wheel', () => { userScrollIntent = true; cancelGlide(); }, { passive: true });
+  listEl.addEventListener('touchmove', () => { if (!pullActive) { userScrollIntent = true; cancelGlide(); } }, { passive: true });   // 下拉刷新手势不算手动滚列表
+  listEl.addEventListener('scroll', () => {
+    if (userScrollIntent) { autoScroll = false; userScrollIntent = false; }   // 用户手动滚过 → 停止自动滚动
+  }, { passive: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) updateMediaSession();   // 切后台前刷新媒体元数据，灵动岛/通知栏卡片更容易保持
+    else { autoScroll = true; userScrollIntent = false; highlight(true); }   // 回到前台：恢复并定位当前词
+  });
+})();
+
+/* ---------- 词内单元进度（每词的 steps：[[秒, 单元名], …]） ---------- */
+function stepAt(mk, rel) {
+  const steps = mk && mk.steps;
+  if (!steps || !steps.length) return null;
+  let si = 0;
+  for (let i = 0; i < steps.length; i++) if (steps[i][0] <= rel + 0.03) si = i;
+  return { steps, si };
+}
+/* 把连续同类型的单元合并成一张卡片（单词×3 只占一张），点击卡片跳到该组起点；
+   下方文字仍精确到"第几个单元"。 */
+let lastUnit = -1, lastUnitWord = null;
+/* 把单元按语义分组成段：连续同名单元合并成一段，「词间停顿」并入它前面那段。
+   例：单词×3 / 中文解释 / 单词×3 / 逐字母拼读 / 单词×3 + 词间停顿 → 5 段 */
+function unitGroups(steps) {
+  const gs = [];
+  (steps || []).forEach((s, i) => {
+    const name = s[1], last = gs[gs.length - 1];
+    if (last && (last.name === name || name === '词间停顿')) last.idx.push(i);
+    else gs.push({ name, idx: [i] });
+  });
+  return gs;
+}
+function renderUnits() {
+  const ul = $('units');
+  if (!ul) return;
+  const plan = curId ? planUnits(curId) : null;
+  const steps = (plan && plan.steps) || [];
+  const gs = unitGroups(steps);
+  // 组宽按该组实际时长分配（进度条长度反映时间比例）；组内按单元一格一格点亮
+  const total = plan ? plan.total : 0;
+  ul.innerHTML = gs.map((g, i) => {
+    const from = steps[g.idx[0]][0];
+    const to = i + 1 < gs.length ? steps[gs[i + 1].idx[0]][0] : total;
+    const dur = Math.max(0.1, to - from);
+    return '<div class="grp" style="flex:' + dur.toFixed(2) + ';--n:' + g.idx.length + '">' +
+      g.idx.map(u => '<span role="button" tabindex="0" data-u="' + u + '" title="' + esc(steps[u][1]) + '" aria-label="跳到 ' + esc(steps[u][1]) + '"></span>').join('') +
+      '</div>';
+  }).join('');
+  lastUnit = -1;
+  lastUnitWord = curId;
+  updateProg();            // 刚重建，立即刷新高亮，避免切词瞬间没有高亮
+}
+function jumpUnit(seg) {
+  const mk = nowMark();
+  if (!mk || !mk.steps) return;
+  audio.currentTime = unitStart(mk, Number(seg.dataset.u)) + 0.02;   // 只跳转，不改变播放/暂停状态
+  updateProg();
+}
+$('units').onclick = e => {
+  const seg = e.target.closest('span[data-u]');
+  if (seg) jumpUnit(seg);
+};
+$('units').onkeydown = e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const seg = e.target.closest('span[data-u]');
+  if (!seg) return;
+  e.preventDefault();
+  jumpUnit(seg);
+};
+let progBusy = false;                   // 防重入：renderUnits 末尾会调 updateProg，updateProg 又可能调 renderUnits
+function updateProg() {
+  if (progBusy) return;
+  progBusy = true;
+  try { updateProgInner(); } finally { progBusy = false; }
+}
+function unitLabel(steps, si) {          // 文字：同名单元成组写「第 n/N 遍」，单独单元只写单元名
+  const gs = unitGroups(steps);
+  let g = 0;
+  for (let i = 0; i < gs.length; i++) if (si >= gs[i].idx[0]) g = i;
+  const G = gs[g];
+  if (!G) return '';
+  const curName = steps[si][1];
+  const same = G.idx.filter(i => steps[i][1] === curName);     // 只数同名单元：「词间停顿」并进组里但不算遍数
+  const n = same.length, doneIn = same.indexOf(si);
+  return (n > 1 && curName === G.name) ? (G.name + ' · 第 ' + (doneIn + 1) + '/' + n + ' 遍') : curName;
+}
+function updateProgInner() {
+  const ul = $('units'), txt = $('progt');
+  if (!ul || !txt) return;
+  const mk = nowMark();
+  const s = mk ? unitAt(mk, audio.currentTime) : null;
+  if (!s) { txt.textContent = ''; return; }
+  if (lastUnitWord !== mk.id) renderUnits();
+  if (s.si === lastUnit) return;                         // 单元没变就不动 DOM
+  const kids = ul.querySelectorAll('span[data-u]');
+  for (let i = 0; i < kids.length; i++) {
+    const u = Number(kids[i].dataset.u);
+    kids[i].classList.toggle('on', u === s.si);
+    kids[i].classList.toggle('done', u < s.si);
+  }
+  txt.textContent = unitLabel(s.steps, s.si);
+  lastUnit = s.si;
+}
+audio.addEventListener('timeupdate', () => {
+  if (!E.started || E.loading) return;          // 正在构建新音频：旧的进度事件不算数
+  const m = nowMark();
+  if (!m) return;
+  if (m.id !== curId) setCurrent(m.id);
+  updateProg();
+  if (S.hide && m) setBlind(audio.currentTime < m.reveal - 0.05 && !manualReveal);
+  if (Date.now() - lastPosT > 4000) pushPosition();          // 定期把系统进度条校回真实位置，避免漂移
+  if (sleepAt && Date.now() >= sleepAt) { audio.pause(); sleepAt = 0; renderSleep(); status('定时关闭已生效'); }
+});
+audio.addEventListener('waiting', () => E.fill());
+/* 暂停后重新播放：从当前小单元的起点重新开始（不在单元中间续播） */
+let resumeAt = null;
+audio.addEventListener('play', () => {
+  setPlaying(true);
+  updateMediaSession();          // 每次开播都刷新元数据，触发系统媒体卡片
+  if (resumeAt != null) {
+    const mk = nowMark();
+    if (mk && audio.currentTime > resumeAt + 0.15) audio.currentTime = resumeAt;   // 从当前小单元起点重新开始
+    resumeAt = null;
+  }
+});
+audio.addEventListener('pause', () => {
+  if (E.switching) return;                          // 换音频源造成的假暂停，不算用户暂停
+  setPlaying(false);
+  const mk = nowMark();
+  const s = mk ? unitAt(mk, audio.currentTime) : null;
+  resumeAt = s ? unitStart(mk, s.si) : null;
+});
+audio.addEventListener('seeked', () => { resumeAt = null; });
+audio.addEventListener('ended', () => { if (E.started) E.onEnded(); });
+setInterval(() => { if (E.started && !audio.paused) E.fill(); }, 4000);   // 后台兜底：定时器被节流也能预取下一词
+
+/* ---------- 锁屏 / 耳机按键 ---------- */
+let lastPosT = 0;
+function setPosState(dur, pos) {          // 只上报进度：时长与位置都用「当前这个词」的真实时间轴
+  try {
+    if (!(dur > 0) || !isFinite(dur)) return;
+    navigator.mediaSession.setPositionState({
+      duration: dur,
+      playbackRate: audio.playbackRate || 1,
+      position: Math.max(0, Math.min(pos, dur)),
+    });
+    lastPosT = Date.now();
+  } catch (e) {}
+}
+function pushPosition() {                 // 用真实播放位置校正系统进度条（不动元数据，避免卡片闪烁）
+  if (!('mediaSession' in navigator) || S.msCard === false || !M || !curId) return;
+  const mk = nowMark();
+  if (mk && mk.end > mk.start) setPosState(mk.end - mk.start, audio.currentTime - mk.start);
+}
+function updateMediaSession(reset) {      // reset=true：切词后把系统进度条拉回当前词的开头
+  if (!('mediaSession' in navigator) || S.msCard === false || !M || !curId || !M.words[curId]) return;
+  const w = M.words[curId];
+  const L = lists.get(curKey);
+  const i = L && L.index.get(curId);
+  const hidden = $('now').classList.contains('hidden');
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: hidden ? '（先听，猜是哪个词）' : w.w,
+      artist: (L ? L.name : '') + ' · ' + (i == null ? '-' : i + 1) + '/' + (L ? L.ids.length : 0),
+      album: 'Anki 听词',
+      artwork: [{ src: 'icon-512.png', sizes: '512x512', type: 'image/png' }],
+    });
+  } catch (e) {}
+  if (reset) {                            // 音频还没跳到新词：按新词时长把进度直接归零
+    const pl = planUnits(curId);
+    setPosState((pl && pl.total) || audio.duration || 0, 0);
+  } else pushPosition();
+}
+/* 媒体会话开关：关掉后不注册任何 MediaSession，灵动岛/锁屏不再出现本应用的播放卡片
+   （小米浏览器从灵动岛点开会打开空白页，关掉可从源头避免这个坏入口）；后台播放不受影响，耳机按键失效 */
+function bindMediaKeys(on) {
+  if (!('mediaSession' in navigator)) return;
+  const ms = navigator.mediaSession;
+  const set = (a, f) => { try { ms.setActionHandler(a, f); } catch (e) {} };
+  if (!on) {
+    ['play', 'pause', 'stop', 'previoustrack', 'nexttrack'].forEach(a => set(a, null));
+    try { ms.metadata = null; } catch (e) {}
+    return;
+  }
+  set('play', () => (E.started ? audio.play().catch(() => E.start(curId)) : togglePlay()));
+  set('pause', () => audio.pause());
+  set('stop', () => audio.pause());
+  set('previoustrack', () => jump(-1));
+  set('nexttrack', () => jump(1));
+  set('seekbackward', null);
+  set('seekforward', null);
+  updateMediaSession();
+}
+bindMediaKeys(S.msCard !== false);
+
+/* ---------- 预下载 ---------- */
+const requested = new Set();
+let prefetching = false;
+/* 按片段哈希预取：先查缓存，命中就不再联网（getBuf 内部已处理） */
+async function prefetchHashes(hs, onProgress) {
+  const todo = hs.filter(h => !requested.has(h));
+  let done = hs.length - todo.length, fail = 0, k = 0;
+  const worker = async () => {
+    while (k < todo.length) {
+      const h = todo[k++];
+      try { await getBuf(h); requested.add(h); } catch (e) { fail++; }
+      done++;
+      if (onProgress && done % 20 === 0) onProgress(done, hs.length, fail);
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  if (onProgress) onProgress(done, hs.length, fail);
+  return fail;
+}
+/* 清单更新后：只补拉「还没缓存」的片段（新增/变化的词），已有词不重复下载，不受当前位置影响 */
+async function prefetchMissing() {
+  if (prefetching || !M) return;
+  try {
+    const have = new Set();
+    if (window.caches) {
+      const c = await caches.open('clips');
+      for (const r of await c.keys()) { const h = (r.url.match(/\/([0-9a-f]{16})\.mp3$/) || [])[1]; if (h) have.add(h); }
+    }
+    const hs = [];
+    for (const l of M.lists) for (const id of l.ids) { const w = M.words[id]; if (w && !have.has(w.a)) hs.push(w.a); }
+    if (!hs.length) return;
+    prefetching = true;
+    try { await prefetchHashes([...new Set(hs)]); } finally { prefetching = false; }
+  } catch (e) { prefetching = false; console.warn('prefetchMissing', e); }
+}
+async function prefetchList(ids, onProgress) {
+  const hs = [];
+  for (const id of ids) { const w = M.words[id]; if (w) hs.push(...wordHashes(w)); }
+  return prefetchHashes(hs, onProgress);
+}
+const PREFETCH_AHEAD = 3;          // 只提前 3 个词；播到哪下哪，不主动拉全表
+async function prefetchAhead() {
+  if (prefetching || !M) return;
+  const L = lists.get(curKey);
+  if (!L) return;
+  const i = L.index.get(curId) || 0;
+  prefetching = true;
+  try { await prefetchList(L.ids.slice(i, i + PREFETCH_AHEAD + 1)); } finally { prefetching = false; }
+}
+
+/* ---------- 清单 ---------- */
+function applyManifest(m) {
+  M = m;
+  silenceSet.clear();
+  const sil = m.silence || {};
+  Object.keys(sil).forEach(k => { const v = sil[k]; const h = v && typeof v === 'object' ? v.a : v; if (h) silenceSet.add(h); });
+  lists.clear();
+  pruneClips();
+  for (const l of m.lists) {
+    const index = new Map();
+    l.ids.forEach((id, i) => index.set(id, i));
+    lists.set(l.key, Object.assign({}, l, { index }));
+  }
+  if (!lists.has(curKey)) curKey = 'all';
+  const wasPlaying = E.started && !audio.paused;
+  const prevId = curId;
+  if (!E.started || !curId || !m.words[curId]) curId = locateIn(curKey);
+  renderAll();
+  renderUnits();          // 不播放时也要把单元卡片画出来
+  requested.clear();      // 清单变了，重新判断哪些片段还没缓存（不主动补拉，播到再下）
+  if (E.started) {
+    sessionOrder = (lists.get(curKey) || { ids: [] }).ids;
+    if (prevId && curId !== prevId) {
+      // 原来在播的词在新列表里被删了 → 从它后面第一个还在的词继续播
+      setCurrent(curId);
+      E.start(curId, wasPlaying);
+    } else {
+      E.fill();                   // 当前词不变，继续按新列表顺序追加
+    }
+  }
+}
+let lastGenerated = null;
+/* 视口兜底：个别 WebView 首帧把视口高度算成 0，dvh 塌陷成 0 会整屏空白 —— 这时用可见高度兜底。
+   反过来，如果之前写死的内联高度比当前可见区域还高（窗口变小 / 地址栏展开），就清掉内联交回 CSS，
+   否则底部播放区会被裁掉一半。 */
+function fixViewport() {
+  try {
+    const app = $('app');
+    if (!app) return false;
+    const h = app.getBoundingClientRect().height, vh = window.innerHeight || 0;
+    if (app.style.height && h > vh + 8) { app.style.height = ''; app.style.minHeight = ''; return false; }
+    if (h < 120 && vh > 120) {
+      app.style.height = vh + 'px';
+      app.style.minHeight = vh + 'px';
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+let bootTimer = 0;
+function bootDone() {
+  try {
+    const b = $('boot');
+    if (!b || b.dataset.done || bootTimer) return;
+    fixViewport();
+    const app = $('app');
+    if (!app || app.getBoundingClientRect().height < 120) {
+      bootTimer = setTimeout(() => { bootTimer = 0; bootDone(); }, 300);   // 布局没起来就留着启动层，别露出白屏
+      return;
+    }
+    b.dataset.done = '1'; b.remove();
+  } catch (e) { try { const b = $('boot'); if (b) b.remove(); } catch (x) {} }
+}
+async function loadManifest() {
+  try {
+    const r = await fetch(DATA + 'manifest.json', { cache: 'no-cache' });
+    if (r.status === 404) { if (!M) status('云端还没有列表：等 Mac 首次同步完成后再刷新', true); return; }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const m = await r.json();
+    if (m.generated === lastGenerated) return;
+    const first = !M;
+    lastGenerated = m.generated;
+    applyManifest(m);
+    if (!Object.keys(m.words || {}).length) status('还没有单词：等 Mac 完成首次同步后，这里会自动出现', true);
+    else if (!first) status('列表已更新，播放位置保持不变');
+    else status('');                      // 首次加载成功：清掉「正在加载…」
+  } catch (e) {
+    if (!M) status('读取列表失败：' + e.message, true);
+  } finally {
+    bootDone();
+  }
+}
+
+/* ---------- 界面 ---------- */
+function fmtS(s) {
+  if (s == null) return '';
+  if (s < 1) return Math.max(1, Math.round(s * 24)) + ' 小时';
+  if (s < 60) return (s < 10 ? s.toFixed(1) : Math.round(s)) + ' 天';
+  return Math.round(s / 30) + ' 个月';
+}
+/* 分档切换：列表表头显示当前档，点右侧筛选图标从底部滑出面板选择 */
+function renderTabs() {
+  const l = lists.get(curKey);
+  const title = $('lhTitle');
+  if (title && l && !blindOn) title.textContent = l.name + ' · ' + l.ids.length + ' 词';
+  const sl = $('sheetList');
+  if (sl) {
+    sl.innerHTML = M.lists.map(x => '<li role="button" tabindex="0" data-k="' + x.key + '"' + (x.key === curKey ? ' class="on"' : '') + '>'
+      + '<span class="ck">✓</span><span><div class="nm">' + esc(x.name) + '</div><div class="ds">' + esc(x.desc || '') + '</div></span>'
+      + '<span class="ct">' + x.ids.length + ' 词</span></li>').join('');
+  }
+  const head = $('listhead'), w = $('listwrap');
+  if (head && w) w.style.setProperty('--head-h', head.getBoundingClientRect().height + 'px');
+}
+function openSheet(on) {
+  const s = $('sheet'), m = $('sheetMask');
+  if (s) s.classList.toggle('on', on);
+  if (m) m.classList.toggle('on', on);
+}
+function renderList() {
+  const L = lists.get(curKey);
+  const ul = $('list');
+  if (!L || !L.ids.length) { ul.innerHTML = '<li class="empty">这一档目前没有单词</li>'; return; }
+  const item = (id, i) => {
+    const w = M.words[id];
+    return '<li role="button" tabindex="0" aria-label="播放 ' + esc(w.w) + '" data-id="' + esc(id) + '" data-i="' + i + '">'
+      + '<span class="n">' + (i + 1) + '</span><span class="w">' + esc(w.w) + '</span><span class="s">' + fmtS(w.s) + '</span></li>';
+  };
+  // 列表本身始终是一份正常列表（有头有尾，手动滚动不循环）；循环只体现在播放顺序上（liOfNext 末尾接回开头）
+  ul.innerHTML = L.ids.map((id, i) => item(id, i)).join('');   // 不加尾部 spacer：否则滚到底会多出 50vh 的空白
+}
+let lastHi = null;
+function liOfNext() {                       // 「在播词的下一个词」= 当前高亮项在列表里的下一项（DOM 顺序即播放顺序）
+  const ul = $('list');
+  if (!ul) return null;
+  const hi = lastHi && ul.contains(lastHi) ? lastHi : null;
+  if (!hi) return null;
+  const nxt = hi.nextElementSibling;
+  if (nxt && nxt.dataset && nxt.dataset.id) return nxt;                 // 同一份里的下一项
+  if (S.loop) {                                                          // 循环播放：最后一项的下一项 = 第一项（列表本身不循环）
+    return ul.querySelector('li[data-id]');
+  }
+  return null;                                                            // 非循环播到最后 → 尾部留空
+}
+function glide(wrap, target) {                 // 平滑滚动：时长随距离增加但有上下限 —— 列表很长不会滚太久、很短不会一闪而过
+  const start = wrap.scrollTop, diff = target - start;
+  if (!diff) return;
+  const dur = Math.max(300, Math.min(450, 250 + Math.abs(diff) * 0.12));   // 300ms ~ 450ms，与卡片弹簧收敛时间接近
+  let t0 = null;                                                             // 用 rAF 的时间戳做基准，避免与 performance.now() 不同步
+  cancelAnimationFrame(wrap._glide);
+  const step = now => {
+    if (t0 === null) t0 = now;
+    const p = Math.min(1, Math.max(0, (now - t0) / dur));
+    wrap.scrollTop = start + diff * (1 - Math.pow(1 - p, 3));               // easeOutCubic
+    if (p < 1) wrap._glide = requestAnimationFrame(step); else wrap._glide = 0;
+  };
+  wrap._glide = requestAnimationFrame(step);
+}
+function cancelGlide() {                       // 用户手动滚列表时打断自动滚动动画
+  const w = $('listwrap');
+  if (w && w._glide) { cancelAnimationFrame(w._glide); w._glide = 0; }
+}
+function liOfPrev() {                       // 「在播词的上一个词」= 当前高亮项的上一项（循环播放时首项的上一项 = 末项）
+  const ul = $('list');
+  if (!ul) return null;
+  const hi = lastHi && ul.contains(lastHi) ? lastHi : null;
+  if (!hi) return null;
+  const pv = hi.previousElementSibling;
+  if (pv && pv.dataset && pv.dataset.id) return pv;
+  if (S.loop) return ul.lastElementChild;
+  return null;
+}
+function placeLi(li, extraUp) {              // 让某一项平滑滚到表头下方 10px（只滚列表容器）；extraUp = 上面再多露几行
+  const wrap = $('listwrap'), head = $('listhead');
+  if (!wrap || !li) return;
+  const headH = head ? head.offsetHeight : 0;
+  const rowH = li.offsetHeight || 44;
+  // 用 getBoundingClientRect 相对算：li.offsetTop 的参照元素不一定是列表容器，滚动位置会偏
+  const top = wrap.scrollTop + li.getBoundingClientRect().top - wrap.getBoundingClientRect().top;
+  glide(wrap, Math.max(0, top - headH - 10 - (extraUp || 0) * rowH));
+}
+function scrollToNext() {                    // 「在播词」落在第二行：上一行是上一个词、下一行是下一个词，能看到上下文
+  const ul = $('list');
+  const hi = ul && lastHi && ul.contains(lastHi) ? lastHi : null;
+  if (hi) placeLi(hi, 1);                    // 目标行往下移一行 → 在播词在第二行（列表第一项时自然落在第一行）
+  // 没有高亮项（词已移出本档）：列表不动，避免滚到底露出空白
+}
+function highlight(scroll, liOverride) {
+  const ul = $('list'), L = lists.get(curKey);
+  if (!ul || !L) return;
+  if (lastHi) lastHi.classList.remove('cur');
+  const q = 'li[data-id="' + String(curId).replace(/"/g, '\\"') + '"]';
+  const li = (liOverride && liOverride.classList ? liOverride : null)      // 只接受真正的元素
+    || ul.querySelector(q);
+  if (li) { li.classList.add('cur'); lastHi = li; }
+  if (scroll) scrollToNext();
+}
+function showUnit(u) {                        // 不依赖播放进度，直接把单元进度显示成第 u 个（切词瞬间用）
+  const ul = $('units'), txt = $('progt');
+  if (!ul) return;
+  const kids = ul.querySelectorAll('span[data-u]');
+  for (let i = 0; i < kids.length; i++) {
+    const k = Number(kids[i].dataset.u);
+    kids[i].classList.toggle('on', k === u);
+    kids[i].classList.toggle('done', k < u);
+  }
+  const plan = curId ? planUnits(curId) : null;
+  if (txt && plan && plan.steps[u]) txt.textContent = unitLabel(plan.steps, u);
+  lastUnit = u;
+}
+function pulseCard() {
+  const n = $('now');
+  if (!n) return;
+  n.classList.remove('enter');
+  void n.offsetWidth;          // 强制重排以重启动画
+  n.classList.add('enter');
+}
+// 生成一张词卡的内部 HTML（当前卡与下面的底卡共用）
+/* 分音节开关：点顶部大单词 → 顶部与「音标后的单词」互换内容（样式都不变，只换内容）。
+   全局生效并持久化（localStorage 'al.sylSwap'，经 store 封装），退出重进保持上次的结果。 */
+let sylSwap = !!store.get('sylSwap', false);
+function wordHtmlOf(w) {
+  const hasSyl = Array.isArray(w.syl) && w.syl.length > 1;
+  const sylH = hasSyl ? w.syl.map(esc).join('<i class="sd">·</i>') : esc(w.w);
+  const plainH = esc(w.w);
+  return sylSwap ? { top: plainH, wd: sylH } : { top: sylH, wd: plainH };
+}
+function setSylSwap(v) {
+  sylSwap = !!v;
+  store.set('sylSwap', sylSwap);
+  renderNow();                              // renderNow 内部会调 renderGhosts，底卡一起更新
+}
+function cardInner(w, posText, famText) {
+  const hw = wordHtmlOf(w);
+  const senses = (w.senses || []).filter(s => s && s.zh).slice(0, 3);
+  const mark = ['①', '②', '③'];
+  const posTag = w.pos ? '<b class="pos">' + esc(w.pos) + '</b>' : '';
+  const defHtml = senses.length
+    ? posTag + senses.map((s, i) => (senses.length > 1 ? '<b class="mk">' + mark[i] + '</b>' : '') + esc(s.zh)).join('<i class="gap"></i>')
+    : posTag + esc(w.def || '');
+  return '<div class="meta"><span>' + esc(posText) + '</span><span>' + esc(famText) + '</span></div>'
+    + '<div class="word">' + hw.top + '</div>'
+    + '<div class="ipa">' + (w.ipa ? '<span class="ph">' + esc(w.ipa) + '</span>' : '')
+    + '<span class="wd">' + hw.wd + '</span></div>'                 // 音标 + 1em 间距 + 单词（与音标同字体）
+    + '<div class="def">' + defHtml + '</div>'
+    + '<div class="ex">' + esc(w.ex || '') + '</div>';
+}
+function famTextOf(w) {
+  const fam = [];
+  if (w.s != null) fam.push((M.algo === 'fsrs' ? '记忆稳定性 ' : '间隔 ') + fmtS(w.s));
+  if (w.r != null) fam.push('回忆率 ' + Math.round(w.r * 100) + '%');
+  if (w.lp) fam.push('遗忘 ' + w.lp + ' 次');
+  return fam.join(' · ');
+}
+// 底卡：渲染「下一个词」和「下下个词」—— 拖拽时底卡上浮能看到下一张的内容
+function renderGhostAt(d, nid) {            // 把第 d 张底卡渲染成指定词（没有就清空）
+  const L = lists.get(curKey);
+  const g = document.querySelector('#stackwrap .ghost[data-depth="' + d + '"]');
+  if (!g || !L) return;
+  if (!nid || !M || !M.words[nid]) { g.innerHTML = ''; return; }
+  const i = L.index.get(nid);
+  g.innerHTML = cardInner(M.words[nid], L.name + '  ' + (i == null ? '已移出本档' : (i + 1) + ' / ' + L.ids.length), famTextOf(M.words[nid]));
+}
+function renderCover(nid) {                 // 临时层：右滑的「上一张」/ 左滑新进入卡堆的卡片
+  const L = lists.get(curKey);
+  const g = document.querySelector('#stackwrap .ghost.cover');
+  if (!g || !L) return;
+  if (!nid || !M || !M.words[nid]) { g.innerHTML = ''; return; }
+  const i = L.index.get(nid);
+  g.innerHTML = cardInner(M.words[nid], L.name + '  ' + (i == null ? '已移出本档' : (i + 1) + ' / ' + L.ids.length), famTextOf(M.words[nid]));
+}
+function renderGhosts() {                   // 默认：底卡1 = 下一个词，底卡2 = 再下一个
+  let id = curId;
+  for (const d of [1, 2]) {
+    const nid = id ? nextOf(id) : null;
+    renderGhostAt(d, nid);
+    id = nid;
+  }
+}
+function renderNow() {
+  const w = M && curId && M.words[curId];
+  const L = lists.get(curKey);
+  if (!w) { $('word').textContent = M ? '（空）' : ''; $('ipa').textContent = $('def').textContent = $('ex').textContent = $('pos').textContent = $('fam').textContent = ''; return; }
+  const i = L && L.index.get(curId);
+  $('pos').textContent = (L ? L.name : '') + '  ' + (i == null ? '已移出本档' : (i + 1) + ' / ' + L.ids.length);
+  const fam = [];
+  if (w.s != null) fam.push((M.algo === 'fsrs' ? '记忆稳定性 ' : '间隔 ') + fmtS(w.s));
+  if (w.r != null) fam.push('回忆率 ' + Math.round(w.r * 100) + '%');
+  if (w.lp) fam.push('遗忘 ' + w.lp + ' 次');
+  $('fam').textContent = fam.join(' · ');
+  // 单词按音节展示（牛津划分）：音节之间加一个浅色间隔点，和拼读音频的音节停顿对应
+  const hw = wordHtmlOf(w);                    // 顶部大单词与「音标后的单词」内容可互换（sylSwap）
+  $('word').innerHTML = hw.top;
+  // 音标行：音标 + 1em 间距 + 单词（字号一致）；词性移到义项行首
+  $('ipa').innerHTML = (w.ipa ? '<span class="ph">' + esc(w.ipa) + '</span>' : '')
+    + '<span class="wd">' + hw.wd + '</span>';
+  // 义项：最多三条，序号标签加粗并用主题色，义项之间留一点空隙；例句由后端从这几条里选一条完整的
+  const senses = (w.senses || []).filter(s => s && s.zh).slice(0, 3);
+  const mark = ['①', '②', '③'];               // 圆圈数字序号
+  const posTag = w.pos ? '<b class="pos">' + esc(w.pos) + '</b>' : '';     // 词性放在中文解释之前
+  $('def').innerHTML = senses.length
+    ? posTag + senses.map((s, i) => (senses.length > 1 ? '<b class="mk">' + mark[i] + '</b>' : '') + esc(s.zh)).join('<i class="gap"></i>')
+    : posTag + esc(w.def || '');
+  $('ex').textContent = w.ex || '';
+  renderGhosts();
+  if (w) setBlind(!!S.hide && !manualReveal);
+}
+function renderUpdated() {
+  if (!M) return;
+  const d = new Date(M.generated);
+  const today = new Date().toDateString() === d.toDateString();
+  const hm = d.toTimeString().slice(0, 5);
+  $('upd').textContent = '列表更新于 ' + (today ? '今天 ' : (d.getMonth() + 1) + '/' + d.getDate() + ' ') + hm;
+}
+function renderSleep() {
+  // 定时关闭的剩余时间只显示在状态提示里（播放区已不放按钮）
+}
+function renderAll() { renderTabs(); renderList(); renderNow(); renderUpdated(); highlight(true); updateMediaSession(); }
+
+function switchList(key) {
+  if (key === curKey || !lists.has(key)) return;
+  const wasPlaying = E.started && !audio.paused;
+  if (curId) savePos(curKey, curId);
+  E.stop();
+  curKey = key;
+  store.set('list', key);
+  curId = locateIn(key);
+  renderTabs(); renderList(); renderNow(); highlight(true); updateMediaSession();
+  if (wasPlaying && curId) E.start(curId);
+}
+
+/* ---------- 设置 ---------- */
+/* 清单更新后清掉不再被引用的旧片段，避免旧音频残留在缓存里被播出来 */
+async function pruneClips() {
+  if (!window.caches || !M) return;
+  try {
+    const c = await caches.open('clips');
+    const curV = String(M.audio_version || '0');
+    for (const req of await c.keys()) {
+      const m = req.url.match(/\/data\/a\/v([^/]+)\/([0-9a-f]{16})\.mp3$/);
+      if (m && m[1] !== curV) { await c.delete(req); delete clipT[m[2]]; }   // 旧版本：自动淘汰，无需手动清缓存
+    }
+    store.set('clipT', clipT);
+    await enforceClipCap(0);                    // 再按容量上限收一收
+  } catch (e) { console.warn('pruneClips', e); }
+}
+function initSettings() {
+
+  document.querySelectorAll('.seg').forEach(seg => {
+    const k = seg.dataset.k;
+    const vals = seg.dataset.v.split(',');
+    const labels = (seg.dataset.l || seg.dataset.v).split(',');
+    seg.innerHTML = vals.map((v, i) => '<button type="button" data-v="' + v + '">' + labels[i] + '</button>').join('');
+    const paint = () => seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', String(S[k]) === b.dataset.v));
+    paint();
+    seg.addEventListener('click', e => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const v = b.dataset.v;
+      S[k] = v === 'true' ? true : v === 'false' ? false : Number(v);
+      store.set('settings_v3', S);
+      if (k === 'sleepMin') applySleep(S[k]);
+      paint();
+      settingsDirty = true;
+      if (k === 'rate') { audio.playbackRate = S.rate; updateMediaSession(); }
+    });
+  });
+  document.querySelectorAll('.sw input').forEach(inp => {
+    const k = inp.dataset.k;
+    inp.checked = !!S[k];
+    inp.addEventListener('change', () => { S[k] = inp.checked; store.set('settings_v3', S); settingsDirty = true; if (k === 'hide') { manualReveal = false; setBlind(!!S.hide); } if (k === 'msCard') bindMediaKeys(inp.checked); });
+  });
+}
+let settingsDirty = false;
+
+/* ---------- 事件 ---------- */
+/* 双击检测：双击单词卡 / 双击列表里的词 = 切词；操作播放区也会恢复自动滚动 */
+let tapT = 0, tapEl = null;
+function dbl(el, fn) {
+  const now = Date.now();
+  if (el === tapEl && now - tapT < 380) { tapT = 0; tapEl = null; fn(); return true; }
+  tapT = now; tapEl = el;
+  return false;
+}
+$('play').onclick = () => { askNotify(); autoScroll = true; togglePlay(); scrollToNext(); };
+$('prev').onclick = () => { autoScroll = true; jump(-1); };
+$('next').onclick = () => { autoScroll = true; jump(1); };
+/* 定时关闭：改在设置面板里选（关 / 15 / 30 / 60 分钟），立即生效 */
+function applySleep(min) {
+  const n = Number(min) || 0;
+  sleepAt = n ? Date.now() + n * 60000 : 0;
+  renderSleep();
+  status(n ? '定时关闭：' + n + ' 分钟后停止播放' : '定时关闭已取消');
+}
+$('lhFilter').onclick = () => openSheet(true);
+$('sheetMask').onclick = () => openSheet(false);
+$('sheetList').onclick = e => {
+  const li = e.target.closest('li[data-k]');
+  if (!li) return;
+  switchList(li.dataset.k);
+  openSheet(false);                                      // 选完自动收起
+};
+$('sheetList').onkeydown = e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const li = e.target.closest('li[data-k]');
+  if (!li) return;
+  e.preventDefault();
+  li.click();
+};
+document.addEventListener('keydown', e => { if (e.key === 'Escape') openSheet(false); });
+function tapFx(li) {                        // 击中态：按下瞬间给一个短促的高亮反馈
+  if (!li) return;
+  li.classList.add('tap');
+  clearTimeout(li._tapT);
+  li._tapT = setTimeout(() => li.classList.remove('tap'), 240);
+}
+$('list').onclick = e => {
+  const li = e.target.closest('li[data-id]');
+  if (!li) return;
+  tapFx(li);
+  const cut = dbl(li, () => { autoScroll = true; playFrom(li.dataset.id); setTall(false); }); // 双击切词（高亮与滚动都回到中间那份），并收起展开的列表
+  if (blindOn && !cut) revealNow();        // 遮住时单击先显示当前词，不切词
+};
+$('list').onkeydown = e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const li = e.target.closest('li[data-i]');
+  if (!li) return;
+  e.preventDefault();
+  li.click();
+};
+$('now').onkeydown = e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  e.preventDefault();
+  $('now').click();
+};
+$('now').onclick = () => {
+  revealNow();
+  // 点单词卡只把列表切回自动定位（滚回当前词），不切词；切词走上一首/下一首按钮或双击列表项
+  autoScroll = true; userScrollIntent = false;
+  highlight(true);
+};
+/* ---------- 卡片堆叠：左右拖动切词（弹簧驱动，整栈按层移动） ----------
+   姿态 = f(depth)：depth 0 = 当前卡，1 / 2 = 下面两张（下移 18px、缩到 .945 / .89、变淡）。
+   左滑：整栈上移一格 —— 当前卡飞出，底卡1 弹到顶层，底卡2 上移一层，新卡片淡入第三层。
+   右滑：整栈下移一格 —— 上一张从左侧原路飞回顶层，当前卡压回第一层，底卡1 退到第二层，底卡2 被挤出。
+   一个进度值 p 驱动全部元素；拖拽时 p 跟手，松手后弹簧接管并继承手势速度（中途再抓不跳）。 */
+(function () {
+  const now = $('now');
+  if (!now) return;
+  const FLY_X = -520, FLY_R = -14;            // 左滑飞出的落点（负值 = 左侧）
+  const STACK_Y = 18, STACK_S = 0.055;        // 每层：下移 18px、缩 5.5%
+  const THRESH = 0.3, VEL = 0.6;
+  const K = 260, C = 26;                      // 弹簧刚度 / 阻尼
+  const S = { p: 0, v: 0, target: 0, dir: 0, running: false, dragging: false };
+  let x0 = 0, y0 = 0, t0 = 0, dx = 0, moved = false, swiped = false, p0 = 0, lastT = 0, downTarget = null;
+
+  const g1 = () => document.querySelector('#stackwrap .ghost[data-depth="1"]');
+  const g2 = () => document.querySelector('#stackwrap .ghost[data-depth="2"]');
+  const cover = () => document.querySelector('#stackwrap .ghost.cover');
+
+  // 姿态：depth 可以是小数（过渡中），超出 2 就淡出
+  function pose(d) {
+    return { ty: STACK_Y * d, sc: 1 - STACK_S * d, op: d <= 0 ? 1 : d >= 2 ? Math.max(0, 0.6 * (1 - (d - 2))) : 1 - 0.15 * d };
+  }
+  const MASK_K = 32;                           // 每层的底部遮罩高度（与 style.css 静态规则一致：depth1=52、depth2=84）
+  function setPose(el, d) {
+    const q = pose(d);
+    el.style.transform = 'translateY(' + q.ty + 'px) scale(' + q.sc + ')';
+    el.style.opacity = String(q.op);
+    // 底部遮罩高度随 depth 变化：盖住「被当前卡遮住后露出的那截边缘」里的文字。
+    // d 连续变化 → 遮罩平滑收起到 0，卡片从卡堆弹出时例句才露出来。
+    el.style.setProperty('--mask', (MASK_K * d).toFixed(1) + 'px');
+  }
+
+  function prepRight() {                      // 右滑：临时层装「上一张」，盖在最上面
+    const cv = cover();
+    if (!cv || !curId) return;
+    renderCover(prevOf(curId));
+    cv.classList.remove('far');                // 右滑的临时层是「上一张」，要完整内容
+    cv.style.zIndex = '4';
+  }
+  function prepLeft() {                       // 左滑：临时层装新进入第三层的卡片
+    const cv = cover();
+    if (!cv || !curId) return;
+    const n1 = nextOf(curId), n2 = n1 ? nextOf(n1) : null;
+    renderCover(n2 ? nextOf(n2) : null);
+    cv.classList.add('far');                   // 左滑的临时层是「新进入第三层的卡片」，同样只留 meta + 单词
+    cv.style.zIndex = '1';
+  }
+
+  function applyStack() {
+    const a = g1(), b = g2(), cv = cover();
+    if (!a || !b) return;
+    const p = S.p, q = 1 - p;
+    if (S.dir === 0) {                        // 中性：全部回 CSS 静止姿态
+      now.style.transform = ''; now.style.opacity = ''; now.style.removeProperty('--mask');
+      a.style.transform = ''; a.style.opacity = ''; a.style.removeProperty('--mask');
+      b.style.transform = ''; b.style.opacity = ''; b.style.removeProperty('--mask');
+      if (cv) { cv.style.transform = ''; cv.style.opacity = ''; }
+    } else if (S.dir < 0) {                   // 左滑：整栈上移一格
+      now.style.transform = 'translateX(' + (FLY_X * p) + 'px) rotate(' + (FLY_R * p) + 'deg)';
+      now.style.opacity = String(Math.max(0, 1 - p * 1.2));
+      setPose(a, q);                          // 底卡1：depth 1 → 0
+      setPose(b, 1 + q);                      // 底卡2：depth 2 → 1
+      if (cv) {                               // 新卡片淡入第三层
+        const z = pose(2);
+        cv.style.transform = 'translateY(' + z.ty + 'px) scale(' + z.sc + ')';
+        cv.style.opacity = String(0.6 * p);
+      }
+    } else {                                  // 右滑：整栈下移一格
+      setPose(now, p);                        // 当前卡：depth 0 → 1
+      setPose(a, 1 + p);                      // 底卡1：depth 1 → 2
+      setPose(b, 2 + p);                      // 底卡2：depth 2 → 挤出
+      if (cv) {                               // 上一张沿飞出轨迹原路飞回顶层
+        cv.style.transform = 'translateX(' + (FLY_X * q) + 'px) rotate(' + (FLY_R * q) + 'deg)';
+        cv.style.opacity = String(Math.max(0, 1 - q * 1.2));
+      }
+    }
+  }
+
+  function tickStack(t) {
+    if (!S.running) return;
+    const dt = Math.min(0.032, (t - lastT) / 1000 || 0.016); lastT = t;
+    if (!S.dragging) {
+      const a = -K * (S.p - S.target) - C * S.v;
+      S.v += a * dt; S.p += S.v * dt;
+      if (Math.abs(S.p - S.target) < 0.002 && Math.abs(S.v) < 0.02) {   // 收敛
+        S.p = S.target; S.v = 0;
+        applyStack();
+        if (S.target === 1) { commitSwipe(); return; }
+        S.running = false;
+        return;
+      }
+    }
+    applyStack();
+    requestAnimationFrame(tickStack);
+  }
+  function startStack() {
+    if (S.running) return;
+    S.running = true; lastT = performance.now();
+    requestAnimationFrame(tickStack);
+  }
+
+  // 切词：p 到 1 时整栈已到位，换新词并把 p 归零 —— 新卡片原地就位
+  function commitSwipe() {
+    const d = S.dir;
+    autoScroll = true; userScrollIntent = false;
+    jump(-d);                                 // S.dir 左滑=-1 / 右滑=+1；jump 约定 dir>0 = 下一个，所以取反
+    const cv = cover();
+    if (cv) { cv.style.zIndex = ''; cv.classList.remove('far'); cv.innerHTML = ''; }
+    S.dir = 0; S.target = 0; S.p = 0; S.v = 0; S.running = false;
+    applyStack();
+  }
+
+  now.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    downTarget = e.target;                      // setPointerCapture 之后 click 的 target 会变成 #now，先记下原始落点
+    swiped = false;                             // 新手势开始，清掉上次残留的拦截标记
+    S.dragging = true; moved = false; dx = 0;
+    x0 = e.clientX; y0 = e.clientY; t0 = performance.now();
+    p0 = S.p;                                 // 从当前姿态接手（弹簧中途也能抓，不跳）
+    S.v = 0;
+    now.classList.add('swiping');
+    try { now.setPointerCapture(e.pointerId); } catch (x) {}
+    startStack();
+  });
+  now.addEventListener('pointermove', e => {
+    if (!S.dragging) return;
+    const ddx = e.clientX - x0, ddy = e.clientY - y0;
+    if (!moved) {
+      if (Math.abs(ddx) < 8 && Math.abs(ddy) < 8) return;   // 8px 以内算点击
+      if (Math.abs(ddy) > Math.abs(ddx)) {                   // 纵向意图：让给下拉刷新
+        // 也要标记 swiped：否则松手时的 click 会被当成点击，误触顶部分音节互换
+        S.dragging = false; swiped = true; now.classList.remove('swiping'); return;
+      }
+      moved = true;
+      S.dir = ddx < 0 ? -1 : 1;
+      if (S.dir > 0) prepRight(); else prepLeft();
+    }
+    dx = ddx;
+    const w = now.getBoundingClientRect().width;
+    S.p = Math.max(0, Math.min(1, p0 + (S.dir < 0 ? -ddx : ddx) / w));
+    S.v = 0;
+  });
+  const end = () => {
+    if (!S.dragging) return;
+    S.dragging = false;
+    now.classList.remove('swiping');
+    if (!moved) return;                        // 没拖动 → 交给 click（揭示单词 / 恢复列表跟随）
+    swiped = true;                             // 拖过了：别让随后的 click 再触发
+    const v = dx / Math.max(1, performance.now() - t0);
+    const w = now.getBoundingClientRect().width;
+    const go = Math.abs(dx) > w * THRESH || Math.abs(v) > VEL;
+    if (!go) S.dir = 0;                        // 没拖够：回中性，全部弹回原位
+    else {                                     // 拖够了：列表立刻开始滚，和卡片弹簧同时起步
+      autoScroll = true; userScrollIntent = false;
+      // 预判切词后的新在播词（左滑 = 下一项，右滑 = 上一项），让它落在第二行；
+      // 不能直接 scrollToNext()：松手时在播词还在第二行、目标没变，glide 会直接返回，列表就等到切词后才动
+      const t = S.dir < 0 ? liOfNext() : liOfPrev();
+      if (t) {
+        placeLi(t, 1);
+        // 高亮也提前切到新词：和列表滚动同步，不等卡片弹簧收敛（原来慢一拍）
+        if (lastHi) lastHi.classList.remove('cur');
+        t.classList.add('cur'); lastHi = t;
+      } else scrollToNext();
+    }
+    S.target = go ? 1 : 0;
+    S.v = (S.dir < 0 ? -v : v) / w * 6;        // 把手势速度带进弹簧
+    startStack();
+  };
+  now.addEventListener('pointerup', end);
+  now.addEventListener('pointercancel', end);
+  // 点顶部大单词：与「音标后的单词」互换内容。stopPropagation 阻止冒泡到 #now（否则会触发揭示单词）；
+  // click 统一在 capture 阶段处理（早于 #now.onclick 的揭示单词）：
+  // ① 拖拽结束后紧跟的 click 拦掉；② 落点在顶部大单词上 → 与「音标后的单词」互换内容，不触发揭示。
+  //    注意不能挂在 #word 上：pointerdown 里的 setPointerCapture 会把 click 的 target 重定向到 #now。
+  now.addEventListener('click', e => {
+    if (swiped) { swiped = false; e.stopImmediatePropagation(); e.preventDefault(); return; }
+    if (downTarget && downTarget.closest && downTarget.closest('#word')) {
+      e.stopImmediatePropagation();
+      setSylSwap(!sylSwap);
+    }
+  }, true);
+})();
+
+/* ---------- 通知权限：桌面 PWA（WebAPK）安装时不授予通知权限，媒体通知又归 PWA 自己名下，
+   不申请就永远没有播放卡片 / 灵动岛。点播放或设置里的按钮时申请（需要用户手势）。 ---------- */
+function askNotify() {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'default') return;
+    const r = Notification.requestPermission();
+    if (r && r.then) r.then(paintNtf).catch(() => {});
+  } catch (e) {}
+}
+function paintNtf() {
+  try {
+    const b = $('ntf'), p = $('ntfp');
+    if (!b || !p) return;
+    if (!('Notification' in window)) { b.style.display = 'none'; p.textContent = '当前浏览器不支持系统通知'; return; }
+    const st = Notification.permission;
+    b.textContent = st === 'granted' ? '已开启' : '开启';
+    b.disabled = st === 'granted';
+    p.textContent = st === 'granted' ? '系统已允许显示播放卡片'
+      : st === 'denied' ? '已被拒绝：需到系统设置里给本应用（不是浏览器）打开通知'
+      : '开启后，后台播放会显示灵动岛 / 锁屏播放卡片';
+  } catch (e) {}
+}
+$('ntf').onclick = () => {
+  try {
+    if (!('Notification' in window)) return;
+    const r = Notification.requestPermission();
+    if (r && r.then) r.then(paintNtf).catch(() => {});
+  } catch (e) {}
+};
+$('btnSet').onclick = () => {
+  settingsDirty = false;
+  paintNtf();
+  $('about').textContent = M ? ('共 ' + Object.keys(M.words).length + ' 词 · ' + (M.basis || ('熟悉度依据：' + (M.algo === 'fsrs' ? 'FSRS 记忆稳定性' : '复习间隔'))) + ' · 生成于 ' + M.generated.replace('T', ' ').slice(0, 16) + ' · 前端 ' + APP_VERSION + (MSE_OK ? '' : ' · 兼容播放模式')) : '';
+  $('dlg').showModal();
+};
+$('dlg').addEventListener('close', () => {
+  if (settingsDirty && E.started && !audio.paused && curId) E.start(curId);
+  if (settingsDirty) renderNow();
+});
+/* 离线下载：把当前列表的词全部缓存到本地；已有缓存的不重复下载；
+   进度 = 已缓存词数 / 列表词数；空间不够时按容量规则清理 */
+let dlBusy = false;
+$('dl').onclick = async () => {
+  if (dlBusy || !M) return;
+  const L = lists.get(curKey);
+  if (!L || !L.ids.length) return;
+  dlBusy = true;
+  $('dl').disabled = true;
+  const ids = L.ids.filter(id => M.words[id]);
+  let cached = 0;
+  const paint = () => {
+    const pct = ids.length ? Math.round(cached / ids.length * 100) : 0;
+    $('dlfill').style.width = pct + '%';
+    $('dlp').textContent = '已缓存到本地 ' + cached + ' / ' + ids.length + ' 词（' + pct + '%）';
+  };
+  paint();
+  const c = window.caches ? await caches.open('clips') : null;
+  for (const id of ids) {
+    const w = M.words[id];
+    const hs = wordHashes(w);
+    let have = 0;
+    if (c) { for (const h of hs) { try { if (await c.match(clipUrl(h))) { have++; touchClip(h); } } catch (e) {} } }
+    if (have === hs.length) cached++;                       // 已全部缓存，不重复下载
+    else { try { for (const h of hs) await getBuf(h); cached++; } catch (e) { /* 失败不计入 */ } }
+    paint();
+  }
+  $('dlp').textContent = '已缓存到本地 ' + cached + ' / ' + ids.length + ' 词' +
+    (cached < ids.length ? '（有 ' + (ids.length - cached) + ' 个失败，可再点一次）' : ' · 可离线播放');
+  $('dl').disabled = false;
+  dlBusy = false;
+};
+/* 列表只在「启动」和「主动刷新（右上角按钮 / 下拉）」时更新，不再定时或切回前台自动更新 */
+let refreshing = false;
+async function refreshList(manual) {
+  if (refreshing) return;
+  refreshing = true;
+  autoScroll = true;                    // 下拉刷新同样恢复列表自动滚动
+  if (manual) status('正在刷新列表…');
+  try {
+    await loadManifest();
+    if (manual) status('列表已是最新');
+    scrollToNext();                     // 并把列表滚到「下一个词在顶部」
+    requestAnimationFrame(() => { autoScroll = true; });   // 兜底：别被随之而来的 scroll 事件关掉
+  } finally { refreshing = false; }
+}
+/* ---------- 下拉刷新：橡皮筋阻尼 + 指示器（箭头→翻转→Spinner→对勾）+ 顶部阴影渐变 + 触感反馈 ----------
+   状态机 idle → pull → ready → loading → done → idle */
+const PULL_MAX = 110, PULL_TRIGGER = 72, PULL_HOLD = 64;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function haptic(p) {                            // 触感反馈（iOS Safari 不支持 vibrate，静默忽略）
+  try { if (navigator.vibrate) navigator.vibrate(p); } catch (e) {}
+}
+function rubber(d) {                             // 非线性橡皮筋：越拉越紧，不会无限拉伸
+  return PULL_MAX * (1 - Math.exp(-d / (PULL_MAX * 1.5)));
+}
+function setPull(px) {                           // 整个页面跟手下拉 / 回弹 + 顶部阴影渐变（alpha 0 → 0.3）
+  const el = $('app');
+  if (!el) return;
+  px = Math.max(0, px);
+  el.style.transform = px ? 'translateY(' + px + 'px)' : '';
+  const a = Math.min(0.3, px / PULL_MAX * 0.3);
+  el.style.boxShadow = px ? '0 ' + Math.round(px / 3) + 'px ' + Math.round(px * 0.9) + 'px rgba(0,0,0,' + a.toFixed(3) + ')' : '';
+}
+/* 回弹用弹簧而不是 CSS transition：transition 是固定时长的 ease-out，手势中途反向时会被打断重算；
+   弹簧从当前位置和速度继续，可中断。阻尼比取 1.0（临界阻尼）—— 不过冲，和 iOS 原生橡皮筋一致。 */
+let pullPx = 0, pullV = 0, pullTarget = 0, pullRaf = 0;
+const PK = 320, PC = 36;                         // 刚度 / 阻尼（临界阻尼 ζ=1.0，response≈0.35s，零过冲）
+function pullSpring(to) {
+  pullTarget = to;
+  if (pullRaf) return;
+  let last = performance.now();
+  const step = t => {
+    const dt = Math.min(0.032, (t - last) / 1000 || 0.016); last = t;
+    pullV += (-PK * (pullPx - pullTarget) - PC * pullV) * dt;
+    pullPx += pullV * dt;
+    if (Math.abs(pullPx - pullTarget) < 0.4 && Math.abs(pullV) < 8) {   // 收敛
+      pullPx = pullTarget; pullV = 0; pullRaf = 0;
+      setPull(pullPx);
+      return;
+    }
+    setPull(pullPx);
+    pullRaf = requestAnimationFrame(step);
+  };
+  pullRaf = requestAnimationFrame(step);
+}
+function pullHold(px) {                          // 拖拽中：直接跟手，停掉正在跑的弹簧
+  if (pullRaf) { cancelAnimationFrame(pullRaf); pullRaf = 0; }
+  pullPx = px; pullV = 0; pullTarget = px;
+  setPull(px);
+}
+const PTR_TXT = { pull: '下拉刷新', ready: '松手刷新', loading: '正在刷新…', done: '列表已是最新' };
+function setPtr(state, progress) {               // 指示器：顶部细线随进度填充 + 小字写状态
+  const el = $('ptr');
+  if (!el) return;
+  if (progress == null) progress = state === 'idle' ? 0 : 1;   // pull 由调用方传进度，其它状态线满
+  el.className = state === 'idle' ? '' : state + ' on';
+  const bar = el.querySelector('i'), tx = el.querySelector('span');
+  if (bar) bar.style.width = (state === 'idle' ? 0 : progress * 100) + '%';
+  if (tx) tx.textContent = PTR_TXT[state] || '';
+}
+(function () {
+  let pullX = 0, pullY = 0, pullT = 0, pulling = false, moved = false, armed = false, locked = false;
+  document.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1 || refreshing) return;
+    const tg = e.target;
+    if (tg && tg.closest && tg.closest('dialog')) return;
+    const w = $('listwrap');
+    const inList = tg && tg.closest && tg.closest('#listwrap');
+    // 在列表里拉：要求列表在顶部（否则会和列表滚动冲突）；在单词卡等其它区域拉：随时可以
+    if (!w || (inList && w.scrollTop > 0) || window.scrollY > 0) return;
+    pullX = e.touches[0].clientX; pullY = e.touches[0].clientY; pullT = performance.now();
+    pulling = true; moved = false; armed = false; locked = false; pullActive = true;
+  }, { passive: true });
+  document.addEventListener('touchmove', e => {
+    if (!pulling) return;
+    const dx = e.touches[0].clientX - pullX;
+    const dy = e.touches[0].clientY - pullY;
+    if (!locked) {
+      // 方向仲裁（业界做法）：等过移动阈值再定方向，横向意图就主动放弃、把手势让给卡片拖动；
+      // 累计位移 + 速度双阈值 —— 位移小但甩得快也算横向意图
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      const dt = Math.max(1, performance.now() - pullT);
+      const vx = Math.abs(dx) / dt, vy = Math.abs(dy) / dt;
+      if (Math.abs(dx) > Math.abs(dy) || vx > vy * 1.5) { pulling = false; pullActive = false; return; }
+      locked = true;
+    }
+    if (dy <= 0) { if (moved) { pullSpring(0); setPtr('idle'); moved = false; armed = false; } return; }
+    moved = true;
+    const px = rubber(dy);                                   // 橡皮筋位移
+    pullHold(px);
+    const p = Math.min(1, px / PULL_TRIGGER);                // 阈值进度 0~1
+    if (px > PULL_TRIGGER && !armed) {                       // 过阈值：线填满 + 主题色 + 轻震
+      armed = true; setPtr('ready'); haptic(12);
+    } else if (px <= PULL_TRIGGER && armed) {
+      armed = false; setPtr('pull', p);
+    } else if (!armed) setPtr('pull', p);
+  }, { passive: true });
+  document.addEventListener('touchend', async () => {
+    if (!pulling) return;
+    pulling = false; pullActive = false; locked = false;
+    const go = armed; armed = false; moved = false;
+    if (!go) { pullSpring(0); setPtr('idle'); return; }       // 没到阈值：弹簧收起
+    pullSpring(PULL_HOLD);                                   // 回弹到保持位，指示器在露出的空间里转
+    setPtr('loading');
+    await refreshList(true);
+    setPtr('done'); haptic([8, 40, 8]);                      // 完成：对勾 + 双震
+    await sleep(700);
+    pullSpring(0); setPtr('idle');
+  }, { passive: true });
+})();
+
+/* ---------- 列表展开：拖表头 / 点表头在「默认」与「展开」两档间切换 ----------
+   展开 = 卡片堆叠收起（--h 写 0），列表占满。默认高度存在 CSS 变量 --h0（336 / 小屏 292）。
+   把手用 pointer 事件：6px 以内算点击（直接切换），超过则跟手调整高度，松手按「位移 >80px 或速度 < -0.5px/ms」吸附档位。 */
+let tallOn = false;
+function setTall(on) {
+  tallOn = on;
+  const st = $('stackwrap'), g = $('grab');
+  if (!st) return;
+  if (on) { st.style.setProperty('--h', '0px'); st.classList.add('clip'); }
+  else {
+    st.style.removeProperty('--h');
+    setTimeout(() => { if (!tallOn) st.classList.remove('clip'); }, 300);   // 等高度过渡完再放开裁剪，否则左滑飞出的卡片会被裁掉
+    setTimeout(() => { try { scrollToNext(); } catch (e) {} }, 320);        // 收起后重新定位在播词
+  }
+  if (g) g.setAttribute('aria-expanded', String(on));
+}
+(function () {
+  const head = $('listhead'), grab = $('grab'), stack = $('stackwrap');
+  if (!head || !grab || !stack) return;
+  const h0Default = () => parseFloat(getComputedStyle(stack).getPropertyValue('--h0')) || 336;
+  let dragging = false, moved = false, y0 = 0, h0 = 0, t0 = 0;
+  // 整个表头都是拖拽区（把手线只是视觉提示），但筛选按钮要保持可点
+  head.addEventListener('pointerdown', e => {
+    if (e.target && e.target.closest && e.target.closest('button')) return;
+    dragging = true; moved = false;
+    y0 = e.clientY; t0 = performance.now();
+    h0 = stack.getBoundingClientRect().height;
+    stack.classList.add('dragging', 'clip');
+    head.classList.add('dragging');                    // 拖拽反馈：把手线变深（松手即恢复，不会粘住）
+    try { head.setPointerCapture(e.pointerId); } catch (x) {}
+  });
+  head.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    const dy = e.clientY - y0;
+    if (!moved && Math.abs(dy) < 6) return;                  // 6px 以内算点击
+    moved = true;
+    const top = h0Default();
+    stack.style.setProperty('--h', Math.max(0, Math.min(top, h0 + dy)) + 'px');   // 往上拖 → 卡片变矮 → 列表变长
+  });
+  const end = e => {
+    if (!dragging) return;
+    dragging = false;
+    stack.classList.remove('dragging');
+    head.classList.remove('dragging');
+    if (!moved) { setTall(!tallOn); return; }               // 点击：直接切换
+    const dy = (e.clientY || y0) - y0;
+    const v = dy / Math.max(1, performance.now() - t0);
+    setTall(Math.abs(dy) > 80 ? dy < 0 : v < -0.5);          // 位移过 80px 或甩动够快
+  };
+  head.addEventListener('pointerup', end);
+  head.addEventListener('pointercancel', end);
+  grab.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setTall(!tallOn); }
+  });
+})();
+
+/* ---------- 列表底部橡皮筋：自实现（表头不参与） ----------
+   CSS 用 overscroll-behavior:none 关掉了原生回弹（原生会把 sticky 表头一起带出去弹动）。
+   这里补一个只驱动 #list 内容的：#listhead / #listfade 都在 #list 外面，天然不受影响。
+
+   两个坑：
+   1. 不能用 scrollTop+clientHeight >= scrollHeight 判断到底 —— scrollHeight 含 #list 的 padding 和 subpixel
+      累加，实测差 3px，判定会在 true/false 之间跳。
+   2. 不能用「手指位移 − 列表滚动量」算越界 —— iOS 的滚动由合成器线程异步处理，touchmove handler 里读到的
+      scrollTop 可能是上一帧的值，越界量会抖动；列表没滚完就误判成到底。
+   所以在 touchstart 时探测真实的最大 scrollTop（同步写入，浏览器还没渲染，不会闪）。 */
+(function () {
+  const wrap = $('listwrap'), list = $('list');
+  if (!wrap || !list) return;
+  const C = 0.55, K = 320, CD = 36;            // iOS 阻尼常数 / 弹簧刚度 / 阻尼（ζ=1.0，零过冲）
+  let x0 = 0, y0 = 0, maxScroll = 0, active = false, decided = false, px = 0, v = 0, raf = 0;
+
+  const rubber = x => {                         // 越拉越紧，趋近容器高度
+    const dim = wrap.clientHeight || 1;
+    return (1 - 1 / (x * C / dim + 1)) * dim;
+  };
+  // 方向：手指往上拉 → 内容继续往上移（translateY 负值）、露出底部空白。
+  // 写反成正值的话，内容往下掉但顶部被 sticky 表头挡住、底部移出容器，视觉上等于没动。
+  const paint = () => { list.style.transform = px ? 'translateY(' + (-px).toFixed(2) + 'px)' : ''; };
+  function spring(to) {
+    if (raf) return;
+    let last = performance.now();
+    const step = t => {
+      const dt = Math.min(0.032, (t - last) / 1000 || 0.016); last = t;
+      v += (-K * (px - to) - CD * v) * dt;
+      px += v * dt;
+      if (Math.abs(px - to) < 0.4 && Math.abs(v) < 8) { px = to; v = 0; raf = 0; paint(); return; }
+      paint();
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  }
+
+  wrap.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1) return;
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }   // 回弹途中再抓：从当前姿态接手，不跳
+    try { cancelGlide(); } catch (x) {}                 // 探测前先停掉自动滚动，否则会被它覆盖
+    const keep = wrap.scrollTop;
+    wrap.scrollTop = 1e7;
+    maxScroll = wrap.scrollTop;                         // 探测真实最大 scrollTop
+    wrap.scrollTop = keep;
+    x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
+    active = true; decided = false; v = 0;
+  }, { passive: true });
+
+  wrap.addEventListener('touchmove', e => {
+    if (!active) return;
+    const cx = e.touches[0].clientX, cy = e.touches[0].clientY;
+    if (!decided) {
+      if (Math.abs(cx - x0) < 8 && Math.abs(cy - y0) < 8) return;
+      decided = true;
+      if (Math.abs(cx - x0) > Math.abs(cy - y0)) { active = false; return; }   // 横向意图不管
+    }
+    const over = y0 - cy;                               // 手指累计上拉距离
+    if (over > 0 && wrap.scrollTop >= maxScroll - 1) {  // 到底了还在往上拉 → 越界
+      px = rubber(over); v = 0; paint();
+    } else if (px) { spring(0); }
+  }, { passive: true });
+
+  const end = () => {
+    if (!active) return;
+    active = false;
+    if (px) spring(0);
+  };
+  wrap.addEventListener('touchend', end, { passive: true });
+  wrap.addEventListener('touchcancel', end, { passive: true });
+})();
+
+/* ---------- 启动兜底：出错时把原因显示在页面上（不要留白屏）；从后台/灵动岛回到前台且清单没加载时自动重试 ---------- */
+window.addEventListener('error', e => { try { status('页面出错（' + APP_VERSION + '）：' + (e.message || '未知错误'), true); } catch (x) {} });
+window.addEventListener('unhandledrejection', e => { try { status('加载出错：' + ((e.reason && e.reason.message) || e.reason || '未知错误'), true); } catch (x) {} });
+function ensureLoaded() { fixViewport(); if (!M) loadManifest(); else bootDone(); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) ensureLoaded(); });
+window.addEventListener('pageshow', ensureLoaded);
+window.addEventListener('focus', ensureLoaded);
+window.addEventListener('resize', fixViewport);
+setInterval(() => { fixViewport(); bootDone(); }, 1000);   // 首帧视口异常时兜底校正，直到布局正常
+
+/* ---------- 启动 ---------- */
+initSettings();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+// 打开/刷新时按上次状态：上次在播就从上次位置续播，上次停着就只定位不播
+loadManifest().then(() => {
+  if (!M || !curId || E.started) return;
+  const wasPlaying = !!store.get('playing', false);
+  E.start(curId, !!(S.resumeState && wasPlaying)).then(updateProg).catch(() => {});
+});

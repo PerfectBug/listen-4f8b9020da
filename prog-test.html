@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>单元进度条方案对比</title>
+<style>
+:root{--bg:#f6f7f9;--fg:#15171b;--muted:#6b7280;--card:#fff;--line:#e5e7eb;--acc:#2563eb;--chip:#eceef2;--cur:#e6eefc}
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--chip:#242830;--cur:#1e2a3e}}
+*{box-sizing:border-box}
+body{font:16px/1.5 -apple-system,"PingFang SC","Noto Sans SC",sans-serif;margin:0;padding:16px;background:var(--bg);color:var(--fg)}
+h1{font-size:18px;margin:0 0 4px}
+p{color:var(--muted);font-size:13px;margin:0 0 12px}
+.tip{background:var(--cur);border-radius:10px;padding:10px 12px;font-size:13px;margin-bottom:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.card h2{font-size:15px;margin:0 0 2px}
+.card small{color:var(--muted);font-size:12px;display:block;margin-bottom:10px}
+.units{display:grid;gap:2px;margin-bottom:6px}
+.units span{height:24px;padding:8px 0;position:relative;overflow:hidden}
+.units span::before{content:"";position:absolute;left:0;right:0;top:8px;bottom:8px;background:var(--chip);border-radius:4px}
+.units span i{position:absolute;left:0;top:8px;bottom:8px;width:0;background:var(--acc);border-radius:4px}
+.units span.done i{width:100%;background:var(--cur)}
+.txt{font-size:12px;color:var(--muted);text-align:center;min-height:1.4em}
+.bar{display:flex;gap:8px;margin:16px 0 6px}
+button{flex:1;border:0;background:var(--acc);color:#fff;border-radius:999px;padding:11px;font-size:14px}
+button.ghost{background:var(--chip);color:var(--fg)}
+.clock{text-align:center;font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<h1>单元进度条方案对比</h1>
+<p>三个方案用同一条时间轴同步播放，点「播放」直接看差别。</p>
+<div class="tip">现在的线上版本：12 段、整段变色（当前单元整段变蓝，看不出单元内播到哪）。</div>
+
+<div class="card">
+  <h2>A · 12 段 + 段内填充</h2>
+  <small>保持 12 个单元；当前单元按进度填充，已完成的整段变浅蓝</small>
+  <div id="A"></div>
+</div>
+
+<div class="card">
+  <h2>B · 5 段语义分组（整段变色）</h2>
+  <small>12 个单元按语义合并成 5 组：单词 / 中文解释 / 单词 / 逐字母拼读 / 单词含停顿</small>
+  <div id="B"></div>
+</div>
+
+<div class="card">
+  <h2>C · 5 段语义分组 + 段内填充</h2>
+  <small>在 B 基础上，当前组按组内进度填充，文字写「组名 · 第 n/N 遍」</small>
+  <div id="C"></div>
+</div>
+
+<div class="bar">
+  <button id="play">播放</button>
+  <button id="reset" class="ghost">回到开头</button>
+</div>
+<div class="clock" id="clock"></div>
+
+<script>
+var STEPS = [
+  {n:'单词', d:0.8}, {n:'单词', d:0.8}, {n:'单词', d:0.8},
+  {n:'中文解释', d:2.6},
+  {n:'单词', d:0.8}, {n:'单词', d:0.8}, {n:'单词', d:0.8},
+  {n:'逐字母拼读', d:3.2},
+  {n:'单词', d:0.8}, {n:'单词', d:0.8}, {n:'单词', d:0.8},
+  {n:'词间停顿', d:1.0}
+];
+var GROUPS = [
+  {n:'单词', a:0, b:3}, {n:'中文解释', a:3, b:4}, {n:'单词', a:4, b:7},
+  {n:'逐字母拼读', a:7, b:8}, {n:'单词', a:8, b:12}
+];
+var T = [], acc = 0;
+STEPS.forEach(function (s) { T.push([acc, acc + s.d]); acc += s.d; });
+var TOTAL = acc;
+
+function unitAt(t) { for (var i = 0; i < T.length; i++) if (t < T[i][1]) return i; return T.length - 1; }
+function groupAt(i) { for (var g = 0; g < GROUPS.length; g++) if (i >= GROUPS[g].a && i < GROUPS[g].b) return g; return GROUPS.length - 1; }
+
+function mk(el, n) {
+  var w = document.createElement('div');
+  w.className = 'units';
+  w.style.gridTemplateColumns = 'repeat(' + n + ',minmax(0,1fr))';
+  for (var i = 0; i < n; i++) {
+    var s = document.createElement('span'), f = document.createElement('i');
+    s.appendChild(f); w.appendChild(s);
+  }
+  el.appendChild(w);
+  var t = document.createElement('div');
+  t.className = 'txt';
+  el.appendChild(t);
+  return { w: w, t: t };
+}
+
+var A = mk(document.getElementById('A'), 12);
+var B = mk(document.getElementById('B'), 5);
+var C = mk(document.getElementById('C'), 5);
+
+function setSeg(span, done, pct) {
+  span.className = done ? 'done' : '';
+  span.firstChild.style.width = pct + '%';
+}
+
+function paint(t) {
+  var ui = unitAt(t), g = groupAt(ui);
+  var up = Math.max(0, Math.min(1, (t - T[ui][0]) / (T[ui][1] - T[ui][0])));
+
+  // A：12 段，段内填充
+  for (var i = 0; i < 12; i++) {
+    setSeg(A.w.children[i], i < ui, i < ui ? 100 : (i === ui ? Math.round(up * 100) : 0));
+  }
+  A.t.textContent = STEPS[ui].n + ' · 第 ' + (ui + 1) + ' / 12';
+
+  // B：5 段，整段变色（当前组整段高亮，不填充）
+  for (var j = 0; j < 5; j++) {
+    setSeg(B.w.children[j], j < g, j <= g ? 100 : 0);
+  }
+  B.t.textContent = GROUPS[g].n;
+
+  // C：5 段，组内按进度填充
+  var G = GROUPS[g], cnt = G.b - G.a;
+  var doneIn = ui - G.a;                                   // 组内已完成的单元数
+  var gp = (doneIn + up) / cnt;                            // 组内整体进度
+  for (var k = 0; k < 5; k++) {
+    setSeg(C.w.children[k], k < g, k < g ? 100 : (k === g ? Math.round(gp * 100) : 0));
+  }
+  C.t.textContent = cnt > 1 ? (G.n + ' · 第 ' + (doneIn + 1) + '/' + cnt + ' 遍') : G.n;
+
+  document.getElementById('clock').textContent =
+    t.toFixed(1) + ' 秒 / ' + TOTAL.toFixed(1) + ' 秒 · 单元 ' + (ui + 1) + '/12 · 组 ' + (g + 1) + '/5';
+}
+
+var playing = false, t = 0, last = 0;
+function loop(ts) {
+  if (playing) {
+    t += (ts - last) / 1000;
+    if (t >= TOTAL) t = 0;
+    paint(t);
+  }
+  last = ts;
+  requestAnimationFrame(loop);
+}
+document.getElementById('play').onclick = function () {
+  playing = !playing;
+  this.textContent = playing ? '暂停' : '播放';
+};
+document.getElementById('reset').onclick = function () { t = 0; paint(0); };
+paint(0);
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

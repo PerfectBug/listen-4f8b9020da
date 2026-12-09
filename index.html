@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
+<title>Anki 听词</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- 首屏兜底：样式全部内联，外部 CSS/JS 没加载时也能看到「正在启动」而不是纯白 -->
+<div id="boot" style="position:fixed;top:0;left:0;right:0;bottom:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#f6f7f9;color:#15171b;font:16px/1.5 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif">
+  <div style="font-size:20px;font-weight:700">Anki 听词</div>
+  <div id="bootMsg" style="color:#6b7280;font-size:14px">正在启动…</div>
+  <a id="bootRetry" href="./" style="display:none;padding:9px 18px;border-radius:999px;background:#2563eb;color:#fff;text-decoration:none;font-size:14px">点此重新进入</a>
+  <a id="bootBrowser" href="https://perfectbug.github.io/listen-4f8b9020da/" style="display:none;margin-top:2px;padding:7px 14px;border:1px solid #cbd5e1;border-radius:999px;color:#2563eb;text-decoration:none;font-size:13px">在浏览器中打开</a>
+</div>
+<!-- 下拉刷新指示器：顶部 3px 细线随进度填充 + 下方小字写状态；状态 idle / pull / ready / loading / done -->
+<div id="ptr" aria-hidden="true"><i></i><span></span></div>
+<div id="app">
+  <header>
+    <div class="brand">Anki 听词</div>
+    <div id="upd" class="muted"></div>
+    <button id="btnSet" class="icon" aria-label="设置"><svg viewBox="0 0 24 24"><path d="M12 15.5A3.5 3.5 0 1 0 12 8.5a3.5 3.5 0 0 0 0 7Zm7.43-2.53.04-.97-.04-.97 2.11-1.65a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.61-.22l-2.49 1a7.3 7.3 0 0 0-1.68-.97l-.38-2.65A.5.5 0 0 0 14 2h-4a.5.5 0 0 0-.5.42l-.38 2.65c-.6.25-1.17.58-1.68.97l-2.49-1a.5.5 0 0 0-.61.22l-2 3.46a.5.5 0 0 0 .12.64L4.57 11a7.4 7.4 0 0 0 0 1.94l-2.11 1.65a.5.5 0 0 0-.12.64l2 3.46c.13.22.39.3.61.22l2.49-1c.51.39 1.08.72 1.68.97l.38 2.65c.04.24.25.42.5.42h4c.25 0 .46-.18.5-.42l.38-2.65c.6-.25 1.17-.58 1.68-.97l2.49 1c.22.08.48 0 .61-.22l2-3.46a.5.5 0 0 0-.12-.64l-2.11-1.65Z"/></svg></button>
+  </header>
+  <!-- 卡片堆叠：最上面是当前词（#now），下面两张底卡只露出边缘；左右拖动切换 -->
+  <div id="stackwrap">
+    <div class="ghost" data-depth="2" aria-hidden="true"></div>
+    <div class="ghost" data-depth="1" aria-hidden="true"></div>
+    <section id="now" role="button" tabindex="0" aria-label="显示或隐藏单词">
+    <div class="meta"><span id="pos"></span><span id="fam"></span></div>
+    <div id="reveal">
+      <div id="word" class="word"></div>
+      <div id="ipa" class="muted"></div>
+      <div id="def"></div>
+      <div id="ex" class="muted"></div>
+    </div>
+    <div id="hint" class="muted">点击显示</div>
+    </section>
+    <!-- 临时层：右滑时是「上一张」（从左侧飞回），左滑时是新进入卡堆的卡片（淡入第三层） -->
+    <div class="ghost cover" aria-hidden="true"></div>
+  </div>
+  <div id="listwrap">
+    <!-- 表头 = 把手线 + 标题行：整块可拖拽（点筛选按钮除外），点击 / 回车切换「默认」↔「展开」 -->
+    <div id="listhead">
+      <i id="grab" role="button" tabindex="0" aria-label="展开或收起列表" aria-expanded="false"></i>
+      <div class="lhrow">
+        <span id="lhTitle"></span>
+        <button id="lhFilter" class="icon" aria-label="切换分档" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z"/></svg></button>
+      </div>
+    </div>
+    <div id="listfade" aria-hidden="true"></div>
+    <ul id="list"></ul>
+  </div>
+  <div id="playbar">
+    <div id="status" class="muted">正在加载…</div>
+    <div id="prog"><div id="units" role="group" aria-label="词内单元进度（可点击跳转）"></div><div id="progt" class="muted" aria-live="polite"></div></div>
+    <div class="controls">
+      <button id="prev" class="icon" aria-label="上一个"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zM9.5 12 18 18V6z"/></svg></button>
+      <button id="play" class="play" aria-label="播放"><svg class="pl" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg><svg class="pa" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
+      <button id="next" class="icon" aria-label="下一个"><svg viewBox="0 0 24 24"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg></button>
+    </div>
+  </div>
+  <div id="sheetMask"></div>
+  <div id="sheet" role="dialog" aria-label="选择分档">
+    <div class="sheetHandle"></div>
+    <div class="sheetTitle">选择分档</div>
+    <ul id="sheetList"></ul>
+  </div>
+</div>
+
+<dialog id="dlg">
+  <form method="dialog">
+    <h3>播放设置</h3>
+    <div class="row"><span>每组单词读几遍</span><div class="seg" data-k="reps" data-v="0,1,2,3" data-l="按清单,1,2,3"></div></div>
+    <div class="row"><span>词间额外停顿</span><div class="seg" data-k="gap" data-v="0,1000,2000,3000" data-l="0秒,1秒,2秒,3秒"></div></div>
+    <div class="row"><span>语速</span><div class="seg" data-k="rate" data-v="0.8,1,1.2,1.5" data-l="0.8,1.0,1.2,1.5"></div></div>
+    <div class="row"><span>播完列表后</span><div class="seg" data-k="loop" data-v="true,false" data-l="从头循环,停止"></div></div>
+    <div class="row"><span>遮住单词（先听后看）</span><label class="sw"><input type="checkbox" data-k="hide"><i></i></label></div>
+    <div class="row"><span>打开时恢复上次播放状态</span><label class="sw"><input type="checkbox" data-k="resumeState"><i></i></label></div>
+    <div class="row"><span>播放卡片（灵动岛 / 锁屏）</span><button type="button" id="ntf" class="chip">开启</button></div>
+    <div id="ntfp" class="muted small"></div>
+    <div class="row"><span>显示系统播放卡片</span><label class="sw"><input type="checkbox" data-k="msCard"><i></i></label></div>
+    <div class="muted small">关闭后灵动岛和锁屏不再出现播放卡片，耳机按键失效；后台播放不受影响</div>
+    <div class="row"><span>定时关闭</span><div class="seg" data-k="sleepMin" data-v="0,15,30,60" data-l="关,15分,30分,60分"></div></div>
+    <div class="row col"><button type="button" id="dl" class="chip wide">把当前列表下载到手机（离线可听）</button><div id="dlbar"><i id="dlfill"></i></div><div id="dlp" class="muted"></div></div>
+    <p id="about" class="muted small"></p>
+    <div class="row end"><button value="close" class="chip acc">完成</button></div>
+  </form>
+</dialog>
+<script>
+/* 外部入口（灵动岛等）若打开的是没加载到本页的空白容器，这段也不会执行；
+   只要本页 HTML 真的加载了，就会看到上面的启动层；3 秒还没接管就给出重新进入入口。*/
+setTimeout(function () {
+  var b = document.getElementById('boot');
+  if (!b || b.getAttribute('data-done')) return;
+  var m = document.getElementById('bootMsg'), r = document.getElementById('bootRetry');
+  if (m) m.textContent = '启动较慢，可点下方重新进入';
+  if (r) { r.style.display = 'inline-block'; r.onclick = function (e) { e.preventDefault(); location.replace('./'); }; }
+  var bb = document.getElementById('bootBrowser'); if (bb) bb.style.display = 'inline-block';
+}, 3000);
+</script>
+<script src="app.js"></script>
+</body>
+</html>

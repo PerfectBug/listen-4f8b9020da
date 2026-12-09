@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>列表展开原型</title>
+<style>
+:root{--bg:#f6f7f9;--fg:#15171b;--muted:#6b7280;--card:#fff;--line:#e5e7eb;--acc:#2563eb;--accfg:#fff;--chip:#eceef2;--cur:#e6eefc}
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--accfg:#0b1020;--chip:#242830;--cur:#1e2a3e}}
+*{box-sizing:border-box}
+body{font:16px/1.5 -apple-system,"PingFang SC","Noto Sans SC",sans-serif;margin:0;background:var(--bg);color:var(--fg)}
+.wrap{max-width:430px;margin:0 auto;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+.tip{font-size:12px;color:var(--muted);padding:8px 14px 0;line-height:1.6;flex:0 0 auto}
+.hd{height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;font-weight:600;font-size:15px;flex:0 0 auto}
+.hd span{font-size:11px;color:var(--muted);font-weight:400}
+
+/* ===== 卡片堆叠：高度可被把手拖拽改变 ===== */
+.stack{position:relative;height:336px;flex:0 0 auto;overflow:hidden;transition:height .3s cubic-bezier(.2,.8,.2,1)}
+.stack.drag{transition:none}
+.stackinner{position:relative;height:336px;margin:6px 14px 0}
+.card{position:absolute;left:0;right:0;top:0;height:300px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px 18px;overflow:hidden;box-shadow:0 2px 6px rgba(0,0,0,.07)}
+.card[data-depth="0"]{z-index:3}
+.card[data-depth="1"]{z-index:2;transform:translateY(18px) scale(.945);opacity:.85;transform-origin:50% 100%}
+.card[data-depth="2"]{z-index:1;transform:translateY(36px) scale(.89);opacity:.6;transform-origin:50% 100%}
+.meta{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);gap:8px}
+.word{font-size:34px;font-weight:700;letter-spacing:.2px;margin:8px 0 14px;word-break:break-word}
+.word .sd{color:var(--muted);font-weight:400;font-style:normal;margin:0 .04em;opacity:.55}
+.ipa{font-size:17px;font-weight:500;letter-spacing:.2px;color:var(--muted)}
+.def{margin-top:18px;font-size:17px;line-height:1.55;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.def .pos{color:var(--muted);font-size:14px;font-weight:400;margin-right:10px}
+.def .mk{color:var(--acc);font-weight:700;margin-right:3px}
+.def .gap{display:inline-block;width:12px}
+.ex{margin-top:14px;font-style:italic;font-size:15px;line-height:1.55;min-height:3.1em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;color:var(--muted)}
+
+/* ===== 底部面板：把手 + 列表 ===== */
+.sheet{flex:1 1 0;min-height:0;display:flex;flex-direction:column;border-top:1px solid var(--line);background:var(--bg)}
+.grab{flex:0 0 auto;height:26px;display:flex;align-items:center;justify-content:center;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.grab:active{cursor:grabbing}
+.grab i{display:block;width:36px;height:4px;border-radius:2px;background:var(--line)}
+.grab:hover i{background:var(--muted)}
+.listhead{flex:0 0 auto;height:38px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;font-size:13px;color:var(--muted);border-bottom:1px solid var(--line)}
+.listwrap{flex:1 1 0;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+ul{list-style:none;margin:0;padding:10px 0 0}
+li{display:flex;align-items:center;gap:10px;height:44px;padding:0 16px;border-bottom:1px solid var(--line);font-size:15px;cursor:pointer}
+li .n{width:42px;color:var(--muted);font-size:13px;text-align:right}
+li .w{flex:1;font-weight:500}
+li .s{color:var(--muted);font-size:13px}
+li.cur{background:var(--cur)}
+
+.pb{flex:0 0 auto;border-top:1px solid var(--line);padding:10px 0 calc(10px + env(safe-area-inset-bottom))}
+.ctl{display:flex;align-items:center;justify-content:center;gap:18px}
+.ctl button{width:38px;height:38px;border-radius:50%;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:15px;cursor:pointer}
+.ctl .play{width:52px;height:52px;background:var(--acc);color:var(--accfg);border:none;font-size:18px}
+.st{text-align:center;font-size:12px;color:var(--muted);margin-top:8px;min-height:16px;padding:0 14px}
+</style>
+</head>
+<body>
+<div class="wrap" id="wrap">
+  <div class="tip">拖列表顶上的把手（或点一下）切换：<b>默认</b>（卡片 + 列表）↔ <b>展开</b>（卡片收起、列表占满）。<br>双击列表项 = 切词并自动收起。</div>
+  <div class="hd">列表展开原型 <b style="color:var(--acc)">v1</b><span id="cnt"></span></div>
+  <div class="stack" id="stack"><div class="stackinner" id="stackinner"></div></div>
+  <div class="sheet">
+    <div class="grab" id="grab" role="button" tabindex="0" aria-label="展开或收起列表" aria-expanded="false"><i></i></div>
+    <div class="listhead"><span id="lh"></span><span>记忆稳定性</span></div>
+    <div class="listwrap" id="listwrap"><ul id="list"></ul></div>
+  </div>
+  <div class="pb">
+    <div class="ctl">
+      <button id="prev" aria-label="上一个">⏮</button>
+      <button id="play" class="play" aria-label="播放">▶</button>
+      <button id="next" aria-label="下一个">⏭</button>
+    </div>
+    <div class="st" id="st"></div>
+  </div>
+</div>
+
+<script>
+var WORDS = [];
+var RAW = ['advertisement','architect','celebrity','classical','bridge','audience','comfortable','community','competition','available','alternative','actually','arrangement','attractive','architecture','author','bright','colleague','cigarette','column','comment','competition','architect','ancient','accident','achieve','baseball','background'];
+RAW.forEach(function (w, i) {
+  WORDS.push({ w: w, syl: w.length > 6 ? [w.slice(0, 3), w.slice(3)] : [w], ipa: '/' + w + '/', pos: i % 3 === 0 ? 'noun' : 'adjective',
+    s: [2.3, 14, 6, 9, 3, 4, 5, 7, 8, 2][i % 10] + ' 天',
+    zh: ['（通常持续几天的大型正式）会议，研讨会', '体育协会（或联合会）', '（尤指计划或思想的）创造者，发起人'].slice(0, 1 + i % 3),
+    ex: 'You can place an advertisement on a classifieds website.' });
+});
+var N = WORDS.length, cur = 0, tall = false;
+var H0 = 336;
+var wrap = document.getElementById('wrap'), stack = document.getElementById('stack'), stackinner = document.getElementById('stackinner');
+var listEl = document.getElementById('list'), listwrap = document.getElementById('listwrap');
+var esc = function (s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+var MARK = ['①', '②', '③'];
+
+function cardHtml(d, idx) {
+  var w = d.syl.length > 1 ? d.syl.map(esc).join('<i class="sd">·</i>') : esc(d.w);
+  var def = '<b class="pos">' + esc(d.pos) + '</b>' + d.zh.map(function (z, i) {
+    return (d.zh.length > 1 ? '<b class="mk">' + MARK[i] + '</b>' : '') + esc(z);
+  }).join('<i class="gap"></i>');
+  return '<div class="meta"><span>全部 ' + (idx + 1) + ' / ' + N + '</span><span>记忆稳定性 ' + d.s + ' · 回忆率 90%</span></div>'
+    + '<div class="word">' + w + '</div><div class="ipa">' + esc(d.w) + '  ' + esc(d.ipa) + '</div>'
+    + '<div class="def">' + def + '</div><div class="ex">' + esc(d.ex) + '</div>';
+}
+function render() {
+  var h = '';
+  for (var k = 0; k < 3; k++) h += '<div class="card" data-depth="' + k + '">' + cardHtml(WORDS[(cur + k) % N], (cur + k) % N) + '</div>';
+  stackinner.innerHTML = h;
+  listEl.innerHTML = WORDS.map(function (d, i) {
+    return '<li class="' + (i === cur ? 'cur' : '') + '" data-i="' + i + '"><span class="n">' + (i + 1) + '</span><span class="w">' + esc(d.w) + '</span><span class="s">' + d.s + '</span></li>';
+  }).join('');
+  document.getElementById('cnt').textContent = WORDS[cur].w + ' · ' + (cur + 1) + '/' + N;
+  document.getElementById('lh').textContent = '全部 ' + (cur + 1) + ' / ' + N;
+  if (!tall) placeLi();
+}
+function say(t) { document.getElementById('st').textContent = t; }
+
+// 在播词落在第二行（和线上 v84 一致）
+function placeLi() {
+  var li = listEl.querySelector('li.cur');
+  if (!li) return;
+  var head = document.querySelector('.listhead');
+  var headH = head ? head.offsetHeight : 38;
+  var rowH = li.offsetHeight || 44;
+  var top = listwrap.scrollTop + li.getBoundingClientRect().top - listwrap.getBoundingClientRect().top;
+  listwrap.scrollTo({ top: Math.max(0, top - headH - 10 - rowH), behavior: 'smooth' });
+}
+
+function setTall(on) {
+  tall = on;
+  stack.style.height = (on ? 0 : H0) + 'px';
+  document.getElementById('grab').setAttribute('aria-expanded', String(on));
+  say(on ? '已展开：卡片收起，列表占满（可见 ' + Math.round(listwrap.clientHeight / 44) + ' 行）' : '已收起：卡片恢复');
+  if (!on) setTimeout(placeLi, 320);
+}
+
+/* ---------- 把手：拖拽跟手 + 点击切换 ---------- */
+(function () {
+  var grab = document.getElementById('grab');
+  var dragging = false, moved = false, y0 = 0, h0 = 0, t0 = 0;
+  grab.addEventListener('pointerdown', function (e) {
+    dragging = true; moved = false;
+    y0 = e.clientY; t0 = performance.now();
+    h0 = stack.getBoundingClientRect().height;
+    stack.classList.add('drag');
+    try { grab.setPointerCapture(e.pointerId); } catch (x) {}
+  });
+  grab.addEventListener('pointermove', function (e) {
+    if (!dragging) return;
+    var dy = e.clientY - y0;
+    if (!moved && Math.abs(dy) < 6) return;      // 6px 以内算点击
+    moved = true;
+    // 往上拖（dy<0）→ 堆叠变矮 → 列表变长
+    stack.style.height = Math.max(0, Math.min(H0, h0 + dy)) + 'px';   // 往上拖（dy<0）→ 堆叠变矮 → 列表变长
+  });
+  var end = function (e) {
+    if (!dragging) return;
+    dragging = false;
+    stack.classList.remove('drag');
+    if (!moved) { setTall(!tall); return; }      // 点击：直接切换
+    var dy = (e.clientY || y0) - y0;
+    var v = dy / Math.max(1, performance.now() - t0);
+    var go = Math.abs(dy) > 80 ? dy < 0 : v < -0.5;   // 位移过 80px 或甩动够快
+    setTall(go);
+  };
+  grab.addEventListener('pointerup', end);
+  grab.addEventListener('pointercancel', end);
+  grab.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setTall(!tall); }
+  });
+})();
+
+function step(dir) {
+  cur = (cur + dir + N) % N;
+  render();
+  say((dir > 0 ? '下一个：' : '上一个：') + WORDS[cur].w);
+}
+document.getElementById('prev').onclick = function () { step(-1); };
+document.getElementById('next').onclick = function () { step(1); };
+document.getElementById('play').onclick = function () { this.textContent = this.textContent === '▶' ? '⏸' : '▶'; };
+listEl.addEventListener('dblclick', function (e) {
+  var li = e.target.closest('li');
+  if (!li) return;
+  cur = +li.dataset.i;
+  render();
+  say('双击切词：' + WORDS[cur].w + (tall ? '，并自动收起' : ''));
+  if (tall) setTall(false);
+});
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>词卡堆叠预览</title>
+<style>
+:root{--bg:#f6f7f9;--fg:#15171b;--muted:#6b7280;--card:#fff;--line:#e5e7eb;--acc:#2563eb;--accfg:#fff;--chip:#eceef2;--cur:#e6eefc}
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--accfg:#0b1020;--chip:#242830;--cur:#1e2a3e}}
+*{box-sizing:border-box}
+body{font:16px/1.5 -apple-system,"PingFang SC","Noto Sans SC",sans-serif;margin:0;background:var(--bg);color:var(--fg)}
+.wrap{max-width:430px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}
+.tip{font-size:12px;color:var(--muted);padding:8px 14px 0}
+.hd{height:50px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;font-weight:600;font-size:15px;flex:0 0 auto}
+.hd span{font-size:11px;color:var(--muted);font-weight:400}
+
+/* ===== 卡片堆叠：固定高度，下面两张只露上边缘 ===== */
+.stack{position:relative;height:336px;margin:6px 14px 0;flex:0 0 auto}
+.card{position:absolute;left:0;right:0;top:0;height:300px;background:var(--card);border:1px solid var(--line);border-radius:18px;
+  padding:20px 18px;display:flex;flex-direction:column;touch-action:pan-y;user-select:none;-webkit-user-select:none;
+  will-change:transform;cursor:grab;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+.card:active{cursor:grabbing}
+.card[data-depth="0"]{z-index:3}
+.card[data-depth="1"]{z-index:2;transform:translateY(18px) scale(.945);opacity:.85}
+.card[data-depth="2"]{z-index:1;transform:translateY(36px) scale(.89);opacity:.6}
+.card.go{transition:transform .32s cubic-bezier(.2,.8,.2,1),opacity .32s}
+.meta{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);gap:8px;flex:0 0 auto}
+.word{font-size:34px;font-weight:700;letter-spacing:.2px;margin:8px 0 14px;word-break:break-word;flex:0 0 auto}
+.word .sd{color:var(--muted);font-weight:400;font-style:normal;margin:0 .04em;opacity:.55}
+.ipa{font-size:17px;font-weight:500;letter-spacing:.2px;color:var(--muted);flex:0 0 auto}
+.def{margin-top:18px;font-size:17px;line-height:1.55;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;flex:0 0 auto}
+.def .pos{color:var(--muted);font-size:14px;font-weight:400;margin-right:10px;letter-spacing:.2px}
+.def .mk{display:inline-flex;align-items:center;justify-content:center;min-width:2.2em;height:1.48em;padding:0 .42em;
+  background:color-mix(in srgb,var(--acc) 20%,white);color:var(--acc);border-radius:999px;
+  font-size:.72em;font-weight:700;line-height:1;margin-right:5px;vertical-align:.1em}
+@media (prefers-color-scheme:dark){.def .mk{background:color-mix(in srgb,var(--acc) 26%,black)}}
+.def .gap{display:inline-block;width:12px}
+.ex{margin-top:14px;font-style:italic;font-size:15px;line-height:1.55;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;color:var(--fg)}
+
+/* ===== 列表（保留）===== */
+.listwrap{flex:1 1 0;min-height:0;overflow-y:auto;margin-top:8px;border-top:1px solid var(--line)}
+.listhead{position:sticky;top:0;background:var(--bg);padding:8px 16px;font-size:13px;color:var(--muted);display:flex;justify-content:space-between;border-bottom:1px solid var(--line);z-index:2}
+.li{display:flex;align-items:center;gap:10px;height:44px;padding:0 16px;border-bottom:1px solid var(--line);font-size:15px;cursor:pointer}
+.li .n{width:42px;color:var(--muted);font-size:13px;text-align:right}
+.li .w{flex:1;font-weight:500}
+.li .s{color:var(--muted);font-size:13px}
+.li.cur{background:var(--cur)}
+.pb{flex:0 0 auto;border-top:1px solid var(--line);background:var(--bg);padding:10px 0 calc(10px + env(safe-area-inset-bottom))}
+.ctl{display:flex;align-items:center;justify-content:center;gap:18px}
+.ctl button{width:38px;height:38px;border-radius:50%;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:15px;cursor:pointer}
+.ctl .play{width:52px;height:52px;background:var(--acc);color:var(--accfg);border:none;font-size:18px}
+.st{text-align:center;font-size:12px;color:var(--muted);margin-top:8px;min-height:16px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="tip">在卡片上左右拖动切换；播完自动切下一张；双击列表也能切。</div>
+  <div class="hd">Anki 听词<span id="upd">卡片堆叠预览</span></div>
+  <div class="stack" id="stack"></div>
+  <div class="listwrap">
+    <div class="listhead"><span id="pos">全部 1 / 5</span><span>记忆稳定性</span></div>
+    <div id="list"></div>
+  </div>
+  <div class="pb">
+    <div class="ctl">
+      <button id="prev" aria-label="上一个">⏮</button>
+      <button id="play" class="play" aria-label="播放">▶</button>
+      <button id="next" aria-label="下一个">⏭</button>
+    </div>
+    <div class="st" id="st"></div>
+  </div>
+</div>
+
+<script>
+var WORDS = [
+  { w: 'advertisement', syl: ['ad','ver','tise','ment'], ipa: '/ˌæd.vɚˈtaɪz.mənt/', pos: 'noun', s: '2.3 天',
+    zh: ['广告；启事', '广告（样）品', '广告活动；广告宣传'], ex: 'You can place an advertisement on a classifieds website.' },
+  { w: 'architect', syl: ['ar','chi','tect'], ipa: '/ˈɑːr.kə.tekt/', pos: 'noun', s: '14 天',
+    zh: ['建筑师', '设计师；缔造者；创造者', '架构师'], ex: 'The house was designed by architect Louis Kahn.' },
+  { w: 'celebrity', syl: ['ce','leb','ri','ty'], ipa: '/səˈleb.rə.t̬i/', pos: 'noun', s: '6 天',
+    zh: ['名人；名流', '名望；名誉；著名'], ex: 'He became a celebrity in China after winning a gold medal at the Olympics.' },
+  { w: 'classical', syl: ['clas','si','cal'], ipa: '/ˈklæs.ɪ.kᵊl/', pos: 'adjective', s: '9 天',
+    zh: ['古典音乐的', '古典的；经典的；传统的', '和古希腊与古罗马文化相关的'], ex: '' },
+  { w: 'bridge', syl: ['bridge'], ipa: '/brɪdʒ/', pos: 'noun', s: '3 天',
+    zh: ['桥', '起联系作用的事物；桥梁；纽带', '（舰船的）驾驶台；船桥'], ex: 'We crossed the bridge over the river.' },
+  { w: 'audience', syl: ['au','di','ence'], ipa: '/ˈɑː.di.əns/', pos: 'noun', s: '4 天',
+    zh: ['（戏剧、音乐会或演讲等的）观众，听众', '（与要人的）会见；觐见；进见'], ex: 'The audience was/were clapping for 10 minutes.' },
+  { w: 'comfortable', syl: ['com','fort','a','ble'], ipa: '/ˈkʌm.fɚ.t̬ə.bəl/', pos: 'adjective', s: '5 天',
+    zh: ['舒适的；舒服的', '自在的；不拘束的'], ex: 'She felt comfortable in the new job.' },
+  { w: 'community', syl: ['com','mu','ni','ty'], ipa: '/kəˈmjuː.nə.t̬i/', pos: 'noun', s: '7 天',
+    zh: ['社区；社会', '群体；界'], ex: 'The whole community took part in the festival.' },
+  { w: 'competition', syl: ['com','pe','ti','tion'], ipa: '/ˌkɑːm.pəˈtɪʃ.ən/', pos: 'noun', s: '8 天',
+    zh: ['比赛；竞赛', '竞争'], ex: 'She won first prize in the competition.' },
+  { w: 'available', syl: ['a','vail','a','ble'], ipa: '/əˈveɪ.lə.bəl/', pos: 'adjective', s: '2 天',
+    zh: ['可获得的；可用的', '有空的'], ex: 'Tickets are available at the door.' },
+  { w: 'alternative', syl: ['al','ter','na','tive'], ipa: '/ælˈtɝː.nə.t̬ɪv/', pos: 'noun', s: '6 天',
+    zh: ['可供替代的事物；备选项', '（两者中）另一个的'], ex: 'We have no alternative but to wait.' },
+  { w: 'actually', syl: ['ac','tu','al','ly'], ipa: '/ˈæk.tʃu.ə.li/', pos: 'adverb', s: '2.3 天',
+    zh: ['实际上；事实上', '（用于强调）真的'], ex: 'I thought it was cheap, but actually it was quite expensive.' },
+  { w: 'arrangement', syl: ['ar','range','ment'], ipa: '/əˈreɪndʒ.mənt/', pos: 'noun', s: '5 天',
+    zh: ['安排；布置', '约定；协议'], ex: 'We made an arrangement to meet at noon.' },
+  { w: 'attractive', syl: ['at','trac','tive'], ipa: '/əˈtræk.tɪv/', pos: 'adjective', s: '9 天',
+    zh: ['吸引人的；迷人的', '有吸引力的'], ex: 'The offer looks very attractive.' },
+  { w: 'architecture', syl: ['ar','chi','tec','ture'], ipa: '/ˈɑːr.kə.tek.tʃɚ/', pos: 'noun', s: '11 天',
+    zh: ['建筑学；建筑风格', '体系结构；架构'], ex: 'The city is famous for its architecture.' }
+];
+var N = WORDS.length, cur = 0, playing = false, timer = null, autoList = true;
+var stack = document.getElementById('stack'), listEl = document.getElementById('list');
+var esc = function (s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+var MARK = ['1', '2', '3'];
+
+function cardHtml(d) {
+  var w = d.syl.length > 1 ? d.syl.map(esc).join('<i class="sd">·</i>') : esc(d.w);
+  var def = '<b class="pos">' + esc(d.pos) + '</b>' + d.zh.map(function (z, i) {
+    return (d.zh.length > 1 ? '<b class="mk">' + MARK[i] + '</b>' : '') + esc(z);
+  }).join('<i class="gap"></i>');
+  return '<div class="meta"><span>全部 ' + (cur + 1) + ' / ' + N + '</span><span>记忆稳定性 ' + d.s + ' · 回忆率 90%</span></div>'
+    + '<div class="word">' + w + '</div>'
+    + '<div class="ipa">' + esc(d.w) + '  ' + esc(d.ipa) + '</div>'
+    + '<div class="def">' + def + '</div>'
+    + (d.ex ? '<div class="ex">' + esc(d.ex) + '</div>' : '');
+}
+
+// 渲染堆叠：当前 + 下面两张（循环取）
+function render() {
+  var html = '';
+  for (var k = 0; k < 3; k++) {
+    var d = WORDS[(cur + k) % N];
+    html += '<div class="card" data-depth="' + k + '" data-k="' + k + '">' + cardHtml(d) + '</div>';
+  }
+  stack.innerHTML = html;
+  bindTop();
+  listEl.innerHTML = WORDS.map(function (d, i) {
+    return '<div class="li' + (i === cur ? ' cur' : '') + '" data-i="' + i + '"><span class="n">' + (i + 1) + '</span><span class="w">' + esc(d.w) + '</span><span class="s">' + d.s + '</span></div>';
+  }).join('');
+  document.getElementById('pos').textContent = '全部 ' + (cur + 1) + ' / ' + N;
+  if (autoList) scrollListTo();
+}
+// 平滑滚动：与线上同款 —— 时长随距离增加但有上下限（350~700ms），easeOutCubic
+function glide(wrap, target) {
+  var start = wrap.scrollTop, diff = target - start;
+  if (!diff) return;
+  var dur = Math.max(350, Math.min(700, 300 + Math.abs(diff) * 0.15));
+  var t0 = null;
+  cancelAnimationFrame(wrap._glide);
+  var step = function (now) {
+    if (t0 === null) t0 = now;
+    var p = Math.min(1, Math.max(0, (now - t0) / dur));
+    wrap.scrollTop = start + diff * (1 - Math.pow(1 - p, 3));
+    if (p < 1) wrap._glide = requestAnimationFrame(step); else wrap._glide = 0;
+  };
+  wrap._glide = requestAnimationFrame(step);
+}
+function cancelGlide() {
+  var w = document.querySelector('.listwrap');
+  if (w && w._glide) { cancelAnimationFrame(w._glide); w._glide = 0; }
+}
+// 列表跟随：让「下一个词」滚到表头下方 10px（和线上一样：当前词从顶部淡出，像滚进了单词卡）
+function scrollListTo() {
+  var wrap = document.querySelector('.listwrap');
+  var li = listEl.querySelector('.li[data-i="' + ((cur + 1) % N) + '"]');
+  if (!wrap || !li) return;
+  var head = document.querySelector('.listhead');
+  var headH = head ? head.offsetHeight : 0;
+  // 用 getBoundingClientRect 相对算：li.offsetTop 的参照元素不一定是列表容器
+  var top = wrap.scrollTop + li.getBoundingClientRect().top - wrap.getBoundingClientRect().top - headH - 10;
+  glide(wrap, Math.max(0, top));
+}
+function say(t) { document.getElementById('st').textContent = t; }
+
+// 顶部卡片的手势：跟手 + 轻微旋转，过阈值或速度够快就切
+function bindTop() {
+  var top = stack.querySelector('.card[data-depth="0"]');
+  if (!top) return;
+  var x0 = 0, t0 = 0, dragging = false, dx = 0;
+  top.addEventListener('pointerdown', function (e) {
+    dragging = true; x0 = e.clientX; t0 = performance.now(); dx = 0;
+    top.classList.remove('go');
+    try { top.setPointerCapture(e.pointerId); } catch (x) {}
+  });
+  top.addEventListener('pointermove', function (e) {
+    if (!dragging) return;
+    dx = e.clientX - x0;
+    var rot = dx / 22;                                   // 拖得越远转得越多
+    top.style.transform = 'translateX(' + dx + 'px) rotate(' + rot + 'deg)';
+    var under = stack.querySelector('.card[data-depth="1"]');
+    if (under) {                                          // 下面那张随拖拽浮上来一点
+      var p = Math.min(1, Math.abs(dx) / 120);
+      under.style.transform = 'translateY(' + (18 * (1 - p)) + 'px) scale(' + (0.945 + 0.055 * p) + ')';
+      under.style.opacity = String(0.85 + 0.15 * p);
+    }
+  });
+  var end = function () {
+    if (!dragging) return;
+    dragging = false;
+    var v = dx / Math.max(1, performance.now() - t0);      // px/ms
+    var w = top.getBoundingClientRect().width;
+    var go = Math.abs(dx) > w * 0.3 || Math.abs(v) > 0.6;
+    top.classList.add('go');
+    if (!go) { top.style.transform = ''; resetUnder(); say('回弹'); return; }
+    var dir = dx > 0 ? -1 : 1;                             // 右滑 → 上一张；左滑 → 下一张
+    top.style.transform = 'translateX(' + (dx > 0 ? '' : '-') + '520px) rotate(' + (dx / 22 * 2) + 'deg)';
+    top.style.opacity = '0';
+    say((dx > 0 ? '上一张' : '下一张') + '（' + (Math.abs(v) > 0.6 ? '速度触发' : '位移触发') + '）');
+    setTimeout(function () { step(dir); }, 280);
+  };
+  top.addEventListener('pointerup', end);
+  top.addEventListener('pointercancel', end);
+}
+function resetUnder() {
+  var under = stack.querySelector('.card[data-depth="1"]');
+  if (under) { under.style.transform = ''; under.style.opacity = ''; }
+}
+function step(dir) {
+  cur = (cur + dir + N) % N;
+  autoList = true;
+  render();
+  if (playing) restartAuto();
+}
+function restartAuto() {
+  clearTimeout(timer);
+  timer = setTimeout(function () { if (playing) { say('播完 → 自动切下一张'); step(1); } }, 2600);
+}
+document.getElementById('play').onclick = function () {
+  playing = !playing;
+  this.textContent = playing ? '⏸' : '▶';
+  say(playing ? '播放中：播完自动切下一张' : '已暂停');
+  if (playing) restartAuto(); else clearTimeout(timer);
+};
+document.getElementById('prev').onclick = function () { autoList = true; say('按钮 → 上一张'); step(-1); };
+document.getElementById('next').onclick = function () { autoList = true; say('按钮 → 下一张'); step(1); };
+(function () {
+  var wrap = document.querySelector('.listwrap');
+  if (!wrap) return;
+  // 手动滚列表 → 停止自动跟随（和正式应用一致）
+  wrap.addEventListener('wheel', function () { autoList = false; cancelGlide(); say('手动滚列表 → 停止跟随'); }, { passive: true });
+  wrap.addEventListener('touchmove', function () { autoList = false; cancelGlide(); say('手动滚列表 → 停止跟随'); }, { passive: true });
+})();
+// 回到前台：恢复跟随并重新定位（线上同款）
+document.addEventListener('visibilitychange', function () {
+  if (!document.hidden) { autoList = true; scrollListTo(); say('回到前台 → 恢复列表跟随'); }
+});
+stack.addEventListener('click', function () { autoList = true; scrollListTo(); say('点卡片 → 恢复列表跟随'); });
+listEl.addEventListener('dblclick', function (e) {       // 线上是双击切词
+  var li = e.target.closest('.li');
+  if (!li) return;
+  cur = Number(li.dataset.i);
+  autoList = true;
+  say('列表双击 → ' + WORDS[cur].w);
+  render();
+  if (playing) restartAuto();
+});
+render();
+</script>
+</body>
+</html>
