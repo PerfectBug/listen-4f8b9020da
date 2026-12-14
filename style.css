@@ -2,8 +2,14 @@
   --card:#fff;--line:#e5e7eb;--acc:#2563eb;--ok:#16a34a;--accfg:#fff;--chip:#eceef2;--cur:#e6eefc;
   /* 进度条专用（原来复用 --chip/--cur，两者对比度只有 1.00:1，等于没有进度语义）；把手线专用（--line 1.16:1） */
   /* u0↔u1 必须 ≥3:1：原来 #b7bbc3/#6e97f0 只有 1.48:1，肉眼依旧分不出（验收实测） */
-  --u0:#c9cdd4;--u1:#3462c4;--grab:#767c85;--sw-track:#aeb1b9}   /* u1 再压一档：#3b6fd4 实测 u0↔u1 只有 2.99:1 */
-@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--ok:#4ade80;--accfg:#0b1020;--chip:#242830;--cur:#1e2a3e;--u0:#4f5258;--u1:#7da7ee;--grab:#5c6166;--sw-track:#61666c}}
+  --u0:#c9cdd4;--u1:#3462c4;--grab:#a3a9b3;--sw-track:#aeb1b9;
+  /* 竖条专用：未播色必须 ≥3:1（M3 Outline），不能复用刻意调淡的 --grab（2.21:1）。
+     实测 #7d838e：bg 3.56 / 当前行 cur 3.27 / card 3.81，全部达标。 */
+  --pip-off:#7d838e;--pip-w:4px;--pip-gap:2px;--pip-n:3}
+  /* 把手线：review 时为了对比度改成 #767c85（3.92:1），结果平时就很显眼、hover 的加深反馈反而看不出来。
+     折中到 #a3a9b3（2.21:1）：平时可见但不抢眼，hover/dragging 时 --muted（4.91:1）明显加深。 */   /* u1 再压一档：#3b6fd4 实测 u0↔u1 只有 2.99:1 */
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--ok:#4ade80;--accfg:#0b1020;--chip:#242830;--cur:#1e2a3e;--u0:#4f5258;--u1:#7da7ee;--grab:#4f535a;--sw-track:#61666c;
+  --pip-off:#72777f;--pip-w:4px;--pip-gap:2px;--pip-n:3}}   /* 深色实测 bg 4.12 / cur 3.20 / card 3.71 */   /* 深色 --grab 同样调淡：2.40:1 */
   /* 深色 u1 不能等于 --acc（#8ab4f8）：那会让「已播」和「当前」完全同色、进度条看不出播到哪。
      #7da7ee 实测 u0↔u1 = 3.22:1 仍 ≥3:1，且与 --acc 可区分 */
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -160,16 +166,20 @@ header{display:flex;align-items:center;gap:10px;padding:10px 14px 4px}
 #list{list-style:none;margin:0;padding:10px 0 0}
 /* 行内容现在在内层 <button class="row"> 里（li 保持 listitem 语义，读屏才能报「列表共 78 项」） */
 #list li{display:block;scroll-margin-top:58px}  /* 58px：避开吸顶的表头 + 余量；不用 content-visibility：部分手机浏览器下屏幕外的项不渲染 */
-#list li .row{display:flex;align-items:center;gap:10px;width:100%;height:44px;box-sizing:border-box;padding:0 16px;
+#list li .row{display:flex;align-items:center;gap:10px;width:100%;height:48px;box-sizing:border-box;padding:0 16px;
   border-bottom:1px solid var(--line);font-size:15px;cursor:pointer;text-align:left}
 /* 当前词：背景色对比度只有 1.09:1，单靠它通勤场景下找不到。加左侧主题色竖条 + 单词加粗，不依赖颜色单独承担 */
 #list li.cur .row{background:var(--cur);box-shadow:inset 3px 0 0 var(--acc)}
 #list li.cur .w{font-weight:600}
 /* 先听后看：列表一起遮住——文字模糊 + 当前项高亮隐藏，避免从列表提前看到答案 */
-#app.blind #list{filter:blur(8px);opacity:.32;transition:filter .18s,opacity .18s}
+/* 盲听遮罩只遮单词：序号、竖条、间隔保持清晰 —— 否则盲听下用户既看不到当前行高亮，
+   也看不出竖条（3-4px 的小竖条在 8px blur 下完全不可辨）。 */
+#app.blind #list{filter:none;opacity:1;transition:none}
+#app.blind #list li .w{filter:blur(8px);opacity:.32;transition:filter .18s,opacity .18s}
+#app.blind #list li .occ,#app.blind #list li .pips,#app.blind #list li .n,#app.blind #list li .s{opacity:1}
 #app.blind #list li.cur .row,#app.blind #list li.tap .row{background:transparent;transform:none}
 @media (prefers-reduced-motion:reduce){#app.blind #list{transition:none}}
-#list .n{width:42px;color:var(--muted);font-size:13px;text-align:right}
+#list .n{width:28px;color:var(--muted);font-size:13px;text-align:right}   /* 42→28：3 位数墨迹约 22px，竖条与序号墨迹间距从 46-62px 降到 16-32px（M3 邻近性） */
 #list .w{flex:1;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}  /* 行高固定，长词省略不换行 */
 #list .s{color:var(--muted);font-size:13px}
 .empty{padding:40px 20px;text-align:center;color:var(--muted)}
@@ -220,6 +230,16 @@ button:focus-visible,.seg button:focus-visible,#list li:focus-visible,#now:focus
 /* 切词时单词卡从下方「接住」在播词：轻微上滑淡入 */
 #now.enter{animation:cardIn .24s cubic-bezier(.2,.8,.2,1)}
 @keyframes cardIn{from{transform:translateY(16px);opacity:.3}to{transform:none;opacity:1}}
+/* 自动切词（播放中播到下一个词）：当前卡从「底卡1」的位置弹上来，视觉上就是下面那张卡升上来接替。
+   参数取 M3 Expressive default spatial —— cubic-bezier(.38,1.21,.22,1) / 500ms：
+   位置移动属于 spatial 类，1.21 > 1 带来轻微 overshoot，正是「弹上来」的质感；
+   500ms 对应 M3「进入屏幕并保留」的时长档（进入比退出长，帮注意力落到新内容上）。
+   手动切词（滑动/按钮/双击）不播这个动画：直接到位，不抖。 */
+#now.swap{animation:cardSwap .5s cubic-bezier(.38,1.21,.22,1)}
+@keyframes cardSwap{from{transform:translateY(18px) scale(.945);opacity:.85}to{transform:none;opacity:1}}
+/* 底卡内容随切词更新时的淡入（M3 Expressive fast effects：350ms，不 overshoot —— 透明度不该回弹） */
+#stackwrap .ghost{transition:opacity .35s cubic-bezier(.31,.94,.34,1)}
+@media (prefers-reduced-motion:reduce){#now.swap{animation:none}#stackwrap .ghost{transition:none}}
 @media (prefers-reduced-motion:reduce){#now.enter{animation:none}}
 
 
@@ -322,7 +342,16 @@ dialog h3{font-size:17px}   /* 原来落 UA 默认 18.72px，与 .brand 的 17px
 #units{overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 #units::-webkit-scrollbar{display:none}
 #units span{min-width:24px;flex:0 0 auto}
-#units .grp{grid-template-columns:repeat(var(--n,1),minmax(24px,1fr))}
+/* flex-shrink:0 —— 组不能被压缩到小于内容最小宽度。
+   原来按时长比例的 flex 会把「单词×2」组压到 44px，而两个 span 各 24px + gap 2px 需要 50px，
+   于是 span 溢出到下一个组的位置，视觉上「第二次读单词」和后面的拼读连成一片（用户反馈）。
+   不压缩后超出部分走 #units 已有的 overflow-x:auto 横向滚动。 */
+/* min-width = 内容最小宽度（n 个 24px span + (n-1) 个 2px gap）。
+   只加 flex-shrink:0 不够：flex-basis:0% 让组的初始宽度可以为 0，grow 分配的空间仍可能小于内容最小宽度，
+   span（min-width:24px）就溢出到下一个组的位置 —— 视觉上「第二次读单词」和后面的拼读连成一片（用户反馈）。
+   设了 min-width 后超出部分走 #units 的横向滚动。 */
+#units .grp{grid-template-columns:repeat(var(--n,1),minmax(24px,1fr));flex-shrink:0;
+  min-width:calc(var(--n,1) * 24px + (var(--n,1) - 1) * 2px)}
 
 /* 小屏（≤600px 高）：320×568 下卡片 280px 会把列表压到 65px（一条词都看不到） */
 @media (max-height:600px){
@@ -426,3 +455,14 @@ dialog h4{font-size:13px;font-weight:600;color:var(--muted);margin:16px 0 2px;le
 dialog h4:first-of-type{margin-top:4px}
 dialog h4 + .row{border-top:0}
 #about{margin:6px 0 0}
+
+/* 行首竖条 = 这个词要播几遍，播到第几遍亮几根。**所有词都出**（1 根 = 只播 1 遍），语义统一。
+   未播 = 空心描边、已播 = 实心 —— 形状 + 颜色双重编码，色弱用户去色后仍可分辨（WCAG 1.4.1）。
+   竖条 4×12px、圆角 2px、间距 2px，全部落在 M3 spacing token 上（Space 50 / 150 / 25）。
+   容器宽度由 --pip-n 算出（3 根 = 4×3+2×2 = 16px），竖条在容器内左对齐 → 序号位置永远统一。
+   间距交给父容器 .row 的 gap:10px，不在子元素上写 margin（M3：优先用 padding/gap 而非 margin）。 */
+#list .pips{display:inline-flex;gap:var(--pip-gap);width:calc(var(--pip-n)*var(--pip-w) + (var(--pip-n) - 1)*var(--pip-gap));justify-content:flex-start;align-items:center;flex:none}
+#list .pips i{display:block;width:var(--pip-w);height:12px;border-radius:2px;background:transparent;box-shadow:inset 0 0 0 1px var(--pip-off);transition:background .15s,box-shadow .15s;flex:none}
+#list .pips i.on{background:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+/* 当前行补「2/3」小字：竖条只有 4px，切换遍数需要文字反馈（3 遍音频内容相同，光靠竖条看不出切了） */
+#list .occ{font-size:11px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums;flex:none}

@@ -4,12 +4,15 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('al.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('al.' + k, JSON.stringify(v)); } catch (e) {} },
 };
-const APP_VERSION = 'v105';                    // 前端版本：改前端就 +1，方便确认手机上拿到的是哪一版
+const APP_VERSION = 'v120';                    // 前端版本：改前端就 +1，方便确认手机上拿到的是哪一版
 const DATA = 'data/';                       // GitHub Pages 相对路径，无访问码 / key 门槛
 const clipUrl = h => DATA + 'a/v' + ((M && M.audio_version) || '0') + '/' + h + '.mp3';   // 版本号进路径
 
-const DEFAULTS = { reps: 0, def: false, ex: false, gap: 0, rate: 1, loop: true, hide: false, resumeState: true, msCard: true };   // reps=0 跟随清单的 play 规则   // 片段自带词间停顿，gap 是额外停顿   // msCard=false：不注册媒体会话，灵动岛/锁屏不再出现播放卡片
+const DEFAULTS = { reps: 0, def: false, ex: false, gap: 1500, rate: 1, loop: true, hide: false, resumeState: true, msCard: true, struct: 'std' };   // reps=0 跟随清单的 play 规则   // 片段自带词间停顿，gap 是额外停顿   // msCard=false：不注册媒体会话，灵动岛/锁屏不再出现播放卡片   // struct=播放结构预设（见 STRUCTS）
 const S = Object.assign({}, DEFAULTS, store.get('settings_v3', {}));
+// 档位从 5 档（按清单/0.5/1/1.5/2 秒）改成 4 档后，老用户存的 gap=0 不在合法值里：
+// 播放走 Number(S.gap || 1500) 正常，但设置面板四个按钮全不选中、读屏连听四个「未选中」。这里迁移掉。
+if (![500, 1000, 1500, 2000].includes(Number(S.gap))) { S.gap = 1500; store.set('settings_v3', S); }
 const positions = store.get('pos', {});   // 每个列表各自记住的位置 {id, after:[后续单词], t}
 let M = null;                              // 当前清单
 const lists = new Map();
@@ -27,7 +30,7 @@ function setBlind(on) {
     if (on) t.textContent = '先听后看 · 点按显示';
     else { const l = lists.get(curKey); if (l) t.textContent = l.name + ' · ' + l.ids.length + ' 词'; }
   }
-  try { renderList(); } catch (e) {}      // 列表项的 aria-label 盲听时不带单词（不泄露答案），切换时要重新生成
+  try { renderList(); highlight(false); } catch (e) {}   // 重建列表后必须补 highlight，否则当前行高亮/竖条/aria-current 全丢      // 列表项的 aria-label 盲听时不带单词（不泄露答案），切换时要重新生成
   updateMediaSession();
 }
 function revealNow() {                      // 点单词卡或列表：先揭示当前词，不切词
@@ -56,38 +59,65 @@ function locateIn(key) {
   if (!L || !L.ids.length) return null;
   const p = positions[key];
   if (!p) return L.ids[0];
-  if (L.index.has(p.id)) return p.id;
+  if (L.index.has(p.id)) {
+    const seq = seqOf(L);
+    if (p.pos != null && seq[p.pos] === p.id) L.curPos = p.pos;   // 恢复到上次那次出现
+    return p.id;
+  }
   for (const a of p.after || []) if (L.index.has(a)) return a;   // 上次那个词已不在本档：接着它后面的词
   return L.ids[0];
 }
-function savePos(key, id) {
+function savePos(key, id, pos) {
   const L = lists.get(key);
   if (!L || !id) return;
-  const i = L.index.get(id);
-  const after = i == null ? ((positions[key] && positions[key].after) || []) : L.ids.slice(i + 1, i + 301);
-  positions[key] = { id, after, t: Date.now() };
+  const seq = seqOf(L);
+  const i = pos != null ? pos : seq.indexOf(id);
+  const after = i < 0 ? ((positions[key] && positions[key].after) || []) : seq.slice(i + 1, i + 301);
+  positions[key] = { id, pos: i, after, t: Date.now() };      // pos：强化档重复词靠它区分是第几次出现
   store.set('pos', positions);
 }
 let sessionOrder = [];
-function nextOf(id) {
+/* 播放序列：强化档的 seq 含重复词（同一词出现 2~3 次），其余档 seq 缺省即 ids。
+   位置用 L.curPos 记，不能靠 id 反查 —— 重复词的 id 在序列里出现多次。
+   nextOf/prevOf 把算出的位置写进 L.pendingPos，setCurrent 再消费它。 */
+function seqOf(L) { return (L && (L.seq || L.ids)) || []; }
+/* 当前播放位置是该词的第几遍；只出现 1 次的词返回 null（不显示，避免满屏 1/1） */
+function occOf(L, id, pos) {
+  const arr = L && L.occ && L.occ.get(id);
+  if (!arr || arr.length < 2) return null;
+  const k = arr.indexOf(pos);
+  return k < 0 ? null : { n: k + 1, total: arr.length };
+}
+function nextOf(id, fromPos) {
   const L = lists.get(curKey);
-  if (!L || !L.ids.length) return null;
-  let i = L.index.get(id);
-  if (i == null) {                      // 播放途中列表更新、这个词移出了本档
+  const seq = seqOf(L);
+  if (!seq.length) return null;
+  let i;
+  if (fromPos != null) i = fromPos;
+  else if (id === curId && L.curPos >= 0) i = L.curPos;
+  else if (L.index.has(id)) i = seq.lastIndexOf(id);
+  else {                                // 播放途中列表更新、这个词移出了本档
     const j = sessionOrder.indexOf(id);
-    for (let k = j + 1; j >= 0 && k < sessionOrder.length; k++) if (L.index.has(sessionOrder[k])) return sessionOrder[k];
-    return L.ids[0];
+    for (let k = j + 1; j >= 0 && k < sessionOrder.length; k++) if (L.index.has(sessionOrder[k])) { L.pendingPos = null; return sessionOrder[k]; }
+    L.pendingPos = 0;
+    return seq[0];
   }
   i += 1;
-  if (i >= L.ids.length) return S.loop ? L.ids[0] : null;
-  return L.ids[i];
+  if (i >= seq.length) { if (!S.loop) return null; i = 0; }
+  L.pendingPos = i;
+  return seq[i];
 }
-function prevOf(id) {
+function prevOf(id, fromPos) {
   const L = lists.get(curKey);
-  if (!L || !L.ids.length) return null;
-  const i = L.index.get(id);
-  if (i == null || i === 0) return L.ids[i == null ? 0 : (S.loop ? L.ids.length - 1 : 0)];
-  return L.ids[i - 1];
+  const seq = seqOf(L);
+  if (!seq.length) return null;
+  let i;
+  if (fromPos != null) i = fromPos;
+  else if (id === curId && L.curPos >= 0) i = L.curPos;
+  else i = seq.indexOf(id);
+  if (i == null || i <= 0) { if (!S.loop) return null; i = seq.length; }
+  L.pendingPos = i - 1;
+  return seq[i - 1];
 }
 
 /* ---------- 音频片段 ---------- */
@@ -198,15 +228,30 @@ function silDur(h) {                    // 用清单里静音片段的实际时�
   for (const k in sil) if (silEntry(k).a === h) return silEntry(k).dur;
   return 0;
 }
-/* ---------- 播放序列：三类片段（单词发音 / 中文解释 / 逐字母拼读）按清单的 play 规则排成
-   「单词×N → 中文 → 单词×N → 拼读 → 单词×N → 词间停顿」；改规则只改清单，不用重下音频 ---------- */
+/* ---------- 播放序列：三类片段（单词发音 / 逐字母拼读 / 例句）按「播放结构」预设排成；
+   改结构只改这里，不用重下音频 ---------- */
+// 播放结构预设（2026-12-22 用户要方案 A：设置面板可切换）。w=单词×N、s=拼读、e=例句。
+// std 先后两次调整：先去掉「第二次拼读后的那组单词」，再去掉第二次拼读本身
+// （用户 2026-12-22 明确要求）→ 单词 → 拼读 → 单词 → 例句。
+const STRUCTS = {
+  std:  { seq: ['w', 's', 'w', 'e'],      label: '标准', desc: '单词 → 拼读 → 单词 → 例句' },
+  lite: { seq: ['w', 's', 'e'],            label: '精简', desc: '单词 → 拼读 → 例句' },
+  we:   { seq: ['w', 'e'],                 label: '单词+例句', desc: '单词 → 例句' },
+  word: { seq: ['w'],                      label: '只听单词', desc: '只读单词' },
+};
+function structOf() { return STRUCTS[S.struct] ? S.struct : 'std'; }
+function paintStructDesc() {          // 设置面板里显示当前结构的具体顺序
+  const el = document.getElementById('structp');
+  if (el) el.textContent = STRUCTS[structOf()].desc;
+}
 function playRule() {
   const P = (M && M.play) || {};
   return {
     reps: Math.max(1, Number(S.reps || P.reps || 3)),
     stepGap: Number(P.step_gap_ms || 750),
-    wordGap: Number(P.word_gap_ms || 1000),
-    extraGap: Number(S.gap || 0),
+    // 词间停顿：完全由设置面板的档位决定（已去掉「按清单」—— Mac 端的 word_gap_ms 不再参与，
+    // 避免「同一个停顿两处配置」）。默认 1.5 秒。
+    wordGap: Number(S.gap || 1500),
   };
 }
 function planUnits(id) {            // → { seq:[{h,dur}], steps:[[秒, 单元名]], total }
@@ -218,22 +263,29 @@ function planUnits(id) {            // → { seq:[{h,dur}], steps:[[秒, 单元�
   const sil = ms => { for (const h of silence(ms)) { const d = silDur(h); seq.push({ h, dur: d, u }); t += d; } };
   const clip = c => { seq.push({ h: c.a, dur: c.dur, u }); t += c.dur; };
   const begin = label => { steps.push([+t.toFixed(3), label]); u = steps.length - 1; };
-  const words = () => { for (let i = 0; i < R.reps; i++) { n++; begin('单词'); sil(R.stepGap); clip(P.word); } };   // 不带序号：避免误读成「第几个单词」
-  words();
-  if (P.zh) { begin('中文解释'); sil(R.stepGap); clip(P.zh); }
-  words();                                                              // 义项和第一个拼读之间先插一组单词
-  if (P.spell) { begin('逐字母拼读'); sil(R.stepGap); clip(P.spell); }
-  words();
-  if (P.spell) { begin('逐字母拼读'); sil(R.stepGap); clip(P.spell); }
-  words();
-  sil(R.wordGap + R.extraGap);          // 词间停顿是默认行为：不单独成单元、不进进度条（u 沿用上一个单元）
+  // 词的第一个单元前不加 stepGap —— 它前面已经是 wordGap（词间停顿）了。
+  // 这样参数语义干净：stepGap 只管「同一词内单元之间」，wordGap 只管「词与词之间」，不再叠加。
+  const words = first => { for (let i = 0; i < R.reps; i++) { n++; begin('单词'); if (!(first && i === 0)) sil(R.stepGap); clip(P.word); } };
+  // 按「播放结构」预设逐单元排；某类片段缺失（如没有拼读）就跳过该单元。
+  // 间隔：词内单元之间 = stepGap；词与词之间 = wordGap（唯一，不叠加）
+  const exPart = P.ex_slow || P.ex;          // 清单只存慢速一份；老清单可能还有 ex，兜底用它
+  const groups = STRUCTS[structOf()].seq;
+  groups.forEach((kind, gi) => {
+    if (kind === 'w') { words(gi === 0); return; }
+    if (kind === 's') { if (P.spell) { begin('逐字母拼读'); sil(R.stepGap); clip(P.spell); } return; }
+    if (kind === 'e') { if (exPart) { begin('例句'); sil(R.stepGap); clip(exPart); } }
+  });
+  sil(R.wordGap);                       // 词间停顿：唯一的词与词之间的静音，精确等于 wordGap（不单独成单元、不进进度条）
   return { seq, steps, total: +t.toFixed(3) };
 }
 const BATCH = 3;                      // 每次把 3 个词合并成一个音频：词与词之间不换源，播放不中断
-async function buildBatch(ids) {      // → { blob, marks:[{id,start,reveal,end,steps}], ids }
+async function buildBatch(ids, posv) {      // → { blob, marks:[{id,pos,start,reveal,end,steps}], ids }
   const parts = [], marks = [];
   let t = 0;
-  for (const id of ids) {
+  const list = Array.isArray(ids) ? ids : ids.ids;
+  const pv = Array.isArray(ids) ? (posv || []) : (ids.pos || []);
+  for (let k = 0; k < list.length; k++) {
+    const id = list[k];
     const plan = planUnits(id);
     if (!plan) continue;
     const bufs = await Promise.all(plan.seq.map(x => getBuf(x.h)));
@@ -241,7 +293,7 @@ async function buildBatch(ids) {      // → { blob, marks:[{id,start,reveal,end
     parts.push(...bufs);
     t += plan.total;
     const revealStep = plan.steps.find(s => !/^单词/.test(s[1]));        // 单词全部听完才显示（先听后看）
-    marks.push({ id, start: +start.toFixed(3), reveal: start + (revealStep ? revealStep[0] : 0), end: +t.toFixed(3), total: plan.total, steps: plan.steps });
+    marks.push({ id, pos: pv[k] != null ? pv[k] : -1, start: +start.toFixed(3), reveal: start + (revealStep ? revealStep[0] : 0), end: +t.toFixed(3), total: plan.total, steps: plan.steps });
   }
   if (!parts.length) return null;
   return { blob: new Blob(parts, { type: 'audio/mpeg' }), marks, ids: marks.map(m => m.id) };
@@ -283,17 +335,25 @@ function wordHashes(w) {
 /* ---------- 播放引擎：每个词按序列合并成一个音频再播（整词就绪 → 后台/锁屏播放稳定） ---------- */
 const blobEngine = {
   gen: 0, marks: [], started: false, ended: false, url: null, batchIds: [], nextBatch: null, prefetching: false, switching: false,
-  batchFrom(id) {
-    const out = [id];
+  batchFrom(id, fromPos) {                       // → { ids, pos }：pos 与 ids 一一对应（重复词靠它区分）
+    const L = lists.get(curKey), seq = seqOf(L);
+    let pos = fromPos != null ? fromPos
+      : (L && L.pendingPos != null && seq[L.pendingPos] === id) ? L.pendingPos
+      : seq.indexOf(id);
+    if (pos < 0) pos = 0;
+    const ids = [id], posv = [pos];
     let cur = id;
-    for (let i = 1; i < BATCH; i++) { const n = nextOf(cur); if (!n) break; out.push(n); cur = n; }
-    return out;
+    for (let i = 1; i < BATCH; i++) {
+      const n = nextOf(cur, pos); if (!n) break;
+      ids.push(n); pos = L.pendingPos; posv.push(pos); cur = n;
+    }
+    return { ids, pos: posv };
   },
   async start(id, autoplay = true) {
     if (!id) return;
     const gen = ++this.gen;
     this.started = true; this.ended = false; this.loading = true;
-    sessionOrder = (lists.get(curKey) || { ids: [] }).ids;
+    sessionOrder = seqOf(lists.get(curKey));
     let b = (this.nextBatch && this.nextBatch.ids[0] === id) ? this.nextBatch : null;
     if (!b) { try { b = await buildBatch(this.batchFrom(id)); } catch (e) { b = null; } }
     if (gen !== this.gen) { this.loading = false; return; }
@@ -322,8 +382,9 @@ const blobEngine = {
     if (this.prefetching || !this.started || !this.batchIds.length) return;
     this.prefetching = true;
     try {
-      const nid = nextOf(this.batchIds[this.batchIds.length - 1]);
-      if (nid) { const b = await buildBatch(this.batchFrom(nid)); if (b) this.nextBatch = b; }
+      const lastM = this.marks[this.marks.length - 1];
+      const nid = lastM ? nextOf(lastM.id, lastM.pos) : null;
+      if (nid) { const Lp = lists.get(curKey); const b = await buildBatch(this.batchFrom(nid, Lp ? Lp.pendingPos : null)); if (b) this.nextBatch = b; }
     } catch (e) { /* 下次再试 */ } finally { this.prefetching = false; }
   },
   end() { const ms = this.marks; return ms.length ? ms[ms.length - 1].end : 0; },
@@ -331,9 +392,9 @@ const blobEngine = {
   markIndexAt(t) { const ms = this.marks; for (let i = ms.length - 1; i >= 0; i--) if (ms[i].start <= t + 0.05) return i; return ms.length ? 0 : -1; },
   onEnded() {                                       // 整批播完 → 换下一批
     const last = this.marks[this.marks.length - 1];
-    const nid = last ? nextOf(last.id) : null;
+    const nid = last ? nextOf(last.id, last.pos) : null;
     if (!nid) { this.ended = true; setPlaying(false); return; }
-    setCurrent(nid);                                // 先切词（进度立即回到第一个单元）
+    setCurrent(nid, null, true);                     // 强制切：重复词的相邻两次 id 相同
     this.start(nid, true);
   },
   stop() {
@@ -354,7 +415,11 @@ const mseEngine = {
     const gen = ++this.gen;
     this.started = true; this.ended = false; this.loading = true;      // 构建期间不让旧的 timeupdate 抢切词
     this.marks = []; this.nextId = id; this.sb = null;
-    sessionOrder = (lists.get(curKey) || { ids: [] }).ids;
+    { const L = lists.get(curKey), seq = seqOf(L);      // fillPos：当前 id 在 seq 的位置，重复词靠它推进
+      // 优先用 L.curPos（setCurrent 刚设好）；pendingPos 可能已被消费，退回 indexOf 会跳回第一次出现
+      this.fillPos = (L && L.curPos >= 0 && seq[L.curPos] === id) ? L.curPos
+        : (L && L.pendingPos != null && seq[L.pendingPos] === id) ? L.pendingPos : seq.indexOf(id); }
+    sessionOrder = seqOf(lists.get(curKey));
     const ms = new MediaSource();
     this.ms = ms;
     const url = URL.createObjectURL(ms);
@@ -411,7 +476,7 @@ const mseEngine = {
         if (!bufs) {                                          // 取不到的词跳过
           // 连续 3 次失败就停：否则 this.end() 永远是 0、循环条件恒真，会绕回列表开头无限重试
           if (++fails >= 3) { this.netFail = true; this.netFailStreak = (this.netFailStreak || 0) + 1; break; }
-          this.nextId = nextOf(id); continue;
+          this.nextId = nextOf(id, this.fillPos); this.fillPos = (lists.get(curKey) || {}).pendingPos; continue;
         }
         fails = 0; this.netFailStreak = 0;
         const segs = [];                                       // 逐片段记录浏览器真实的起止时间
@@ -422,9 +487,9 @@ const mseEngine = {
         }
         const start = segs[0].s, end = segs[segs.length - 1].e;
         const revealSeg = segs.find(x => plan.steps[x.u] && !/^单词/.test(plan.steps[x.u][1]));
-        this.marks.push({ id, start, end, total: plan.total, steps: plan.steps, segs,
+        this.marks.push({ id, pos: this.fillPos, start, end, total: plan.total, steps: plan.steps, segs,
                           reveal: revealSeg ? revealSeg.s : start });
-        this.nextId = nextOf(id);
+        this.nextId = nextOf(id, this.fillPos); this.fillPos = (lists.get(curKey) || {}).pendingPos;
       }
       const t = audio.currentTime;
       if (gen === this.gen && t - this.start0() > 400) {         // 清掉播过的缓冲
@@ -478,19 +543,63 @@ function playFrom(id, li) {
   setCurrent(id, li);
   E.start(id);
 }
+/* 点列表里的词：同一个词反复点，依次切到它的第 1、2、3… 遍，播完最后一遍回到第 1 遍。
+   强化档的词在播放序列里出现多次（竖条数 = 遍数）；其它档只出现 1 次，行为与原来一致。
+   当前播的不是这个词时（从别的词点过来）→ 从第 1 遍开始。 */
+function cycleFrom(id) {
+  if (!id) return;
+  const L = lists.get(curKey);
+  const seq = seqOf(L);
+  const arr = (L && L.occ && L.occ.get(id)) || [];
+  const pos = arr.length ? arr : [seq.indexOf(id)];
+  if (!pos.length || pos[0] < 0) { playFrom(id); return; }
+
+  let next;
+  if (curId === id) {                                  // 注意：curId 是全局变量，不是 L 的属性
+    // 点的是**当前词**：循环到它的下一遍（播完最后一遍回到第 1 遍）
+    const k = pos.indexOf(L.curPos);
+    next = k < 0 ? 0 : (k + 1) % pos.length;
+  } else {
+    // 切到**别的词**：继承当前轮次 —— 现在播 A 的第 3 轮就切到 B 的第 3 轮；
+    // B 没有那么多轮就降到它能支持的最高轮（只有 1 遍的词自然就是第 1 轮）。
+    const curArr = (curId && L.occ && L.occ.get(curId)) || [];
+    const curRound = curArr.indexOf(L.curPos) + 1;      // 当前第几轮；0 = 不在 occ 里（未播放/刚切档）
+    next = curRound > 0 ? Math.min(pos.length - 1, curRound - 1) : 0;
+  }
+  L.pendingPos = pos[next];
+  setCurrent(id, null, true);              // force：同一个 id 的不同出现也要切
+  // 3 遍音频内容完全相同，光靠 4px 竖条看不出切了 —— 状态栏播报，读屏也会念
+  status('第 ' + (next + 1) + '/' + pos.length + ' 遍');
+  E.start(id);
+}
 function jump(dir) {                        // 上一首/下一首：直接切到上一个/下一个单词
   if (!M || !curId) return;
-  playFrom(dir > 0 ? (nextOf(curId) || lists.get(curKey).ids[0]) : prevOf(curId));   // 不要把 dir 当成列表项传下去
+  playFrom(dir > 0 ? (nextOf(curId) || seqOf(lists.get(curKey))[0]) : prevOf(curId));   // 不要把 dir 当成列表项传下去
 }
-function setCurrent(id, li) {
-  if (!id || id === curId) return;
+function setCurrent(id, li, force) {
+  if (!id) return;
+  const L = lists.get(curKey);
+  const seq = seqOf(L);
+  let pos = -1;
+  if (L) {
+    pos = (L.pendingPos != null && seq[L.pendingPos] === id) ? L.pendingPos : seq.indexOf(id);
+    // 强化档里同一个词会出现多次：id 相同但 seq 位置不同，这种情况必须切，不能按 id 早退
+    if (id === curId && pos === L.curPos && !force) { L.pendingPos = null; return; }
+    L.curPos = pos; L.pendingPos = null;
+  }
   curId = id;
   manualReveal = false;
-  savePos(curKey, id);
+  savePos(curKey, id, pos);
+  // 自动切词（播放中播到下一个词）才播「下面的卡弹上来」动效；
+  // 手动切词（滑动/按钮/双击）保持直接到位，不抖。
+  const autoSwap = E.started && !audio.paused;
   renderNow();
   renderUnits();
   showUnit(0);                 // 切词：从新单词的第一个单元开始，进度立即归位
-  // 切词不再播 cardIn 入场动画：滑动/按钮切词后卡片直接到位，不抖
+  if (autoSwap) {              // 重新触发 CSS 动画：先摘 class、强制回流、再加上
+    const n = $('now');
+    if (n) { n.classList.remove('swap'); void n.offsetWidth; n.classList.add('swap'); }
+  }
   highlight(autoScroll, li);
   updateMediaSession(true);   // 切词：系统进度条（灵动岛/锁屏）回到当前词开头
   prefetchAhead();
@@ -549,7 +658,10 @@ function renderUnits() {
       const to = i + 1 < gs.length ? steps[gs[i + 1].idx[0]][0] : total;
       const dur = Math.max(0.1, to - from);
       // aria-label 带序号：原来 11 个单元里 6 个的名字都是「跳到 单词」，读屏分不清第几个
-      return '<div class="grp" style="flex:' + dur.toFixed(2) + ';--n:' + g.idx.length + '">' +
+      // flex 的 shrink 必须是 0：组被压缩到小于内容最小宽度时（两个 24px span + 2px gap 需要 50px，
+      // 而按时长比例可能只分到 44px），span 会溢出到下一个组的位置，视觉上「第二次读单词」和后面的
+      // 拼读连成一片。shrink:0 后超出部分走 #units 的横向滚动。
+      return '<div class="grp" style="flex:' + dur.toFixed(2) + ' 0 0%;--n:' + g.idx.length + '">' +
         g.idx.map((u, n) => '<span role="button" tabindex="-1" data-u="' + u + '" title="' + esc(steps[u][1]) +
           '" aria-label="跳到 ' + esc(unitLabel(steps, u)) + '（第 ' + (n + 1) + '/' + g.idx.length + ' 格）"></span>').join('') +
         '</div>';
@@ -617,7 +729,12 @@ audio.addEventListener('timeupdate', () => {
   if (!E.started || E.loading) return;          // 正在构建新音频：旧的进度事件不算数
   const m = nowMark();
   if (!m) return;
-  if (m.id !== curId) setCurrent(m.id);
+  // 强化档里同一个词会出现多次：id 相同但 seq 位置不同，必须按位置判断并强制切
+  const Lm = lists.get(curKey);
+  if (m.id !== curId || (m.pos != null && m.pos !== Lm.curPos)) {
+    if (m.pos != null) Lm.pendingPos = m.pos;
+    setCurrent(m.id, null, true);
+  }
   updateProg();
   if (S.hide && m) setBlind(audio.currentTime < m.reveal - 0.05 && !manualReveal);
   if (Date.now() - lastPosT > 4000) pushPosition();          // 定期把系统进度条校回真实位置，避免漂移
@@ -769,7 +886,10 @@ function applyManifest(m) {
   for (const l of m.lists) {
     const index = new Map();
     l.ids.forEach((id, i) => index.set(id, i));
-    lists.set(l.key, Object.assign({}, l, { index }));
+    // occ：词 id → 它在播放序列里出现的所有位置。强化档的词会重复，用它算「现在是第几遍」。
+    const occ = new Map();
+    (l.seq || l.ids).forEach((id, i) => { if (!occ.has(id)) occ.set(id, []); occ.get(id).push(i); });
+    lists.set(l.key, Object.assign({}, l, { index, curPos: -1, pendingPos: null, occ }));
   }
   if (!lists.has(curKey)) curKey = 'all';
   const wasPlaying = E.started && !audio.paused;
@@ -779,7 +899,7 @@ function applyManifest(m) {
   renderUnits();          // 不播放时也要把单元卡片画出来
   requested.clear();      // 清单变了，重新判断哪些片段还没缓存（不主动补拉，播到再下）
   if (E.started) {
-    sessionOrder = (lists.get(curKey) || { ids: [] }).ids;
+    sessionOrder = seqOf(lists.get(curKey));
     if (prevId && curId !== prevId) {
       // 原来在播的词在新列表里被删了 → 从它后面第一个还在的词继续播
       setCurrent(curId);
@@ -911,10 +1031,17 @@ function renderList() {
     // li 不能挂 role="button"：那会覆盖 listitem 语义，读屏不报「列表共 78 项」也没有位置信息。
     // 可点击性交给内层 <button class="row">；aria-label 带序号与间隔。
     // 盲听时 label 不含单词 —— 视觉上被 blur 遮住的答案不能在无障碍树里原样暴露。
-    const label = blindOn ? ('第 ' + (i + 1) + ' 项，先听，猜是哪个词') : ('第 ' + (i + 1) + ' 项 ' + w.w + '，间隔 ' + fmtS(w.s));
+    // 行首竖条 = 这个词要播几遍（1 根 = 只播 1 遍，3 根 = 播 3 遍）。**所有词都出竖条**，语义统一：
+    // 「竖条数 = 播放遍数、亮 = 已播」。播到第几遍由 highlight() 点亮前几根。
+    const total = Math.max(1, (L.occ && L.occ.get(id) || []).length);
+    // 容器按 --pip-n 算宽度（CSS calc）；根数钳到 3 —— 超过 3 根会被 flex 压成发丝线（实测 4 根 1.75px、5 根 1px）
+    const shown = Math.min(3, total);
+    const pips = '<span class="pips" aria-hidden="true" style="--pip-n:' + shown + '">' + '<i></i>'.repeat(shown) + '</span>';
+    const occTxt = total > 1 ? '，共播 ' + total + ' 遍' : '';       // 读屏用户靠这句知道这词要播几遍
+    const label = blindOn ? ('第 ' + (i + 1) + ' 项，先听，猜是哪个词' + occTxt) : ('第 ' + (i + 1) + ' 项 ' + w.w + '，间隔 ' + fmtS(w.s) + occTxt);
     return '<li data-id="' + esc(id) + '" data-i="' + i + '">'
       + '<button type="button" class="row" tabindex="-1" aria-label="' + esc(label) + '">'
-      + '<span class="n">' + (i + 1) + '</span><span class="w" lang="en">' + esc(w.w) + '</span><span class="s">' + (w.s != null ? fmtS(w.s) + '后' : '') + '</span>'   // 加「后」：原来裸数值「7 小时」判断不了是「还有 7 小时复习」还是「学了 7 小时」
+      + pips + '<span class="n">' + (i + 1) + '</span><span class="w" lang="en">' + esc(w.w) + '</span><span class="s">' + (w.s != null ? fmtS(w.s) + '后' : '') + '</span>'   // 加「后」：原来裸数值「7 小时」判断不了是「还有 7 小时复习」还是「学了 7 小时」
       + '</button></li>';
   };
   // 列表本身始终是一份正常列表（有头有尾，手动滚动不循环）；循环只体现在播放顺序上（liOfNext 末尾接回开头）
@@ -989,11 +1116,50 @@ function setRoving(li) {                   // roving tabindex：整个列表只�
 function highlight(scroll, liOverride) {
   const ul = $('list'), L = lists.get(curKey);
   if (!ul || !L) return;
-  if (lastHi) { lastHi.classList.remove('cur'); lastHi.removeAttribute('aria-current'); }
+  if (lastHi) {
+    lastHi.classList.remove('cur'); lastHi.removeAttribute('aria-current');
+    const lb = lastHi.querySelector('button.row'); if (lb) { lb.removeAttribute('aria-current'); lb.removeAttribute('data-label-base'); }
+  }
   const q = 'li[data-id="' + String(curId).replace(/"/g, '\\"') + '"]';
   const li = (liOverride && liOverride.classList ? liOverride : null)      // 只接受真正的元素
     || ul.querySelector(q);
-  if (li) { li.classList.add('cur'); li.setAttribute('aria-current', 'true'); lastHi = li; }
+  if (li) {
+    li.classList.add('cur'); lastHi = li;
+    const btn = li.querySelector('button.row');
+    if (btn) btn.setAttribute('aria-current', 'true');      // 挂焦点元素本身，而不是 li
+    // 重复词：点亮当前行已播的竖条（播到第几遍就亮几根）+ 补「2/3」小字
+    const o = occOf(L, curId, L.curPos);
+    const total = Math.max(1, (L.occ && L.occ.get(curId) || []).length);
+    const pips = li.querySelector('.pips');
+    if (pips) {
+      const n = o ? o.n : 1;
+      [...pips.children].forEach((el, k) => el.classList.toggle('on', k < n));
+      // data-occ 只在 occOf 有结果时写；curPos=-1（刚切档/未播放）时不写，避免出现错误的 "1/1"
+      if (o) li.setAttribute('data-occ', o.n + '/' + o.total); else li.removeAttribute('data-occ');
+      if (total > 1) {
+        let tag = li.querySelector('.occ');
+        if (!tag) { tag = document.createElement('span'); tag.className = 'occ'; tag.setAttribute('aria-hidden', 'true'); btn.appendChild(tag); }
+        tag.textContent = o ? o.n + '/' + o.total : '';
+      }
+    }
+    // 读屏：当前行 label 追加「第 n/N 遍」（renderList 只在切档/切盲听时跑，位置变化必须在这里更新）
+    if (btn && o && o.total > 1) {
+      const base = btn.getAttribute('data-label-base') || btn.getAttribute('aria-label') || '';
+      if (!btn.hasAttribute('data-label-base')) btn.setAttribute('data-label-base', base);
+      btn.setAttribute('aria-label', btn.getAttribute('data-label-base') + '，第 ' + o.n + '/' + o.total + ' 遍');
+    }
+  }
+  // 其它行：按「已经播完几遍」点亮 —— 位置 < curPos 的出现算已播完。
+  // （原来其它行全部熄灭，用户回看列表看不出哪些词已经听过。）
+  // 只播 1 遍的词播完后也亮 1 根，和「亮 = 已播」的语义一致。
+  for (const other of ul.querySelectorAll('li[data-id]')) {
+    if (li && other === li) continue;
+    const oid = other.dataset.id, arr = L.occ && L.occ.get(oid), pips = other.querySelector('.pips');
+    if (!pips) continue;
+    const done = arr ? arr.filter(pos => pos >= 0 && pos < L.curPos).length : 0;
+    [...pips.children].forEach((el, k) => el.classList.toggle('on', k < done));
+  }
+  for (const other of ul.querySelectorAll('li .occ')) if (!li || !li.contains(other)) other.remove();
   setRoving(li);
   if (scroll) scrollToNext();
 }
@@ -1065,10 +1231,12 @@ function renderCover(nid) {                 // 临时层：右滑的「上一张
   g.innerHTML = cardInner(M.words[nid], L.name + '  ' + (i == null ? '已移出本档' : (i + 1) + ' / ' + L.ids.length), famTextOf(M.words[nid]));
 }
 function renderGhosts() {                   // 默认：底卡1 = 下一个词，底卡2 = 再下一个
-  let id = curId;
+  const L = lists.get(curKey);
+  let id = curId, pos = L ? L.curPos : -1;
   for (const d of [1, 2]) {
-    const nid = id ? nextOf(id) : null;
+    const nid = id ? nextOf(id, pos) : null;
     renderGhostAt(d, nid);
+    if (nid) pos = L.pendingPos;
     id = nid;
   }
 }
@@ -1147,7 +1315,7 @@ async function pruneClips() {
   } catch (e) { console.warn('pruneClips', e); }
 }
 function initSettings() {
-
+  paintStructDesc();
   document.querySelectorAll('.seg').forEach(seg => {
     const k = seg.dataset.k;
     const vals = seg.dataset.v.split(',');
@@ -1157,15 +1325,31 @@ function initSettings() {
       const on = String(S[k]) === b.dataset.v;
       b.classList.toggle('on', on);
       b.setAttribute('aria-checked', on ? 'true' : 'false');     // 选中态原来只靠背景色，读屏不可判定
+      b.tabIndex = on ? 0 : -1;                                  // roving tabindex：组内只留一个 Tab 停靠点
     });
     paint();
+    // 左右方向键在组内移动焦点并选中（APG Radio Group Pattern）；原来 4 个按钮都能 Tab 进入，
+    // 键盘用户要按 4 次 Tab 才走出这一栏，还要逐个听「未选中」才找到当前档。
+    seg.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const bs = [...seg.querySelectorAll('button')];
+      const cur = bs.findIndex(b => b.tabIndex === 0);
+      if (cur < 0) return;
+      e.preventDefault();
+      const nxt = bs[(cur + (e.key === 'ArrowRight' ? 1 : -1) + bs.length) % bs.length];
+      nxt.click(); nxt.focus();
+    });
     seg.addEventListener('click', e => {
       const b = e.target.closest('button');
       if (!b) return;
       const v = b.dataset.v;
-      S[k] = v === 'true' ? true : v === 'false' ? false : Number(v);
+      // 档位值是数字/布尔，但「播放结构」是字符串 key（std/lite/we/word）：
+      // 直接 Number('std') 会变成 NaN，这里非数字就按字符串存。
+      const num = Number(v);
+      S[k] = v === 'true' ? true : v === 'false' ? false : (Number.isNaN(num) ? v : num);
       store.set('settings_v3', S);
       if (k === 'sleepMin') applySleep(S[k]);
+      if (k === 'struct') paintStructDesc();
       paint();
       settingsDirty = true;
       if (k === 'rate') { audio.playbackRate = S.rate; updateMediaSession(); }
@@ -1181,11 +1365,14 @@ let settingsDirty = false;
 
 /* ---------- 事件 ---------- */
 /* 双击检测：双击单词卡 / 双击列表里的词 = 切词；操作播放区也会恢复自动滚动 */
-let tapT = 0, tapEl = null;
+let tapT = 0, tapEl = null, tapKey = null;   // tapKey：按 dataset.id 记上次点的词（盲听下重建列表后元素引用会失效）
 function dbl(el, fn) {
   const now = Date.now();
-  if (el === tapEl && now - tapT < 380) { tapT = 0; tapEl = null; fn(); return true; }
-  tapT = now; tapEl = el;
+  // 按 dataset.id 比较而不是元素引用：盲听下第一次点击会 revealNow() 重建整个列表，
+  // 旧元素引用失效 → 第二次点击被当成新的第一次，双击不切词。
+  const key = el && el.dataset ? el.dataset.id : null;
+  if (key && tapKey === key && now - tapT < 380) { tapT = 0; tapKey = null; fn(); return true; }
+  tapT = now; tapKey = key;
   return false;
 }
 $('play').onclick = () => { askNotify(); autoScroll = true; togglePlay(); scrollToNext(); };
@@ -1236,7 +1423,7 @@ $('list').onclick = e => {
   const li = e.target.closest('li[data-id]');
   if (!li) return;
   tapFx(li);
-  const cut = dbl(li, () => { autoScroll = true; playFrom(li.dataset.id); setTall(false); }); // 双击切词（高亮与滚动都回到中间那份），并收起展开的列表
+  const cut = dbl(li, () => { autoScroll = true; cycleFrom(li.dataset.id); setTall(false); }); // 双击切词（高亮与滚动都回到中间那份），并收起展开的列表；同一个词反复点会依次切遍数
   if (blindOn && !cut) revealNow();        // 遮住时单击先显示当前词，不切词
 };
 $('list').onkeydown = e => {
@@ -1248,8 +1435,7 @@ $('list').onkeydown = e => {
     // 键盘单次激活：不能要求 380ms 内连按两次（WCAG 2.1.1 不允许对单次按键有时序要求）。
     // 触屏的双击手势保留 —— 那是核心体验，走 $('list').onclick 的 dbl()。
     e.preventDefault();
-    if (blindOn) { revealNow(); return; }
-    autoScroll = true; playFrom(li.dataset.id); setTall(false);
+    autoScroll = true; cycleFrom(li.dataset.id); setTall(false);   // 盲听下也直接切词：renderNow 会按 S.hide 重新遮住，答案不泄露
     return;
   }
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
@@ -1325,15 +1511,19 @@ const RM = (() => {
   function prepRight() {                      // 右滑：临时层装「上一张」，盖在最上面
     const cv = cover();
     if (!cv || !curId) return;
-    renderCover(prevOf(curId));
+    const Lr = lists.get(curKey);
+    renderCover(prevOf(curId, Lr ? Lr.curPos : -1));
     cv.classList.remove('far');                // 右滑的临时层是「上一张」，要完整内容
     cv.style.zIndex = '4';
   }
   function prepLeft() {                       // 左滑：临时层装新进入第三层的卡片
     const cv = cover();
     if (!cv || !curId) return;
-    const n1 = nextOf(curId), n2 = n1 ? nextOf(n1) : null;
-    renderCover(n2 ? nextOf(n2) : null);
+    const Lp = lists.get(curKey);
+    let pos = Lp ? Lp.curPos : -1;
+    const n1 = nextOf(curId, pos); if (n1) pos = Lp.pendingPos;
+    const n2 = n1 ? nextOf(n1, pos) : null; if (n2) pos = Lp.pendingPos;
+    renderCover(n2 ? nextOf(n2, pos) : null);
     cv.classList.add('far');                   // 左滑的临时层是「新进入第三层的卡片」，同样只留 meta + 单词
     cv.style.zIndex = '1';
   }
