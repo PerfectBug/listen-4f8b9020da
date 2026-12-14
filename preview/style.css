@@ -62,8 +62,10 @@ header{display:flex;align-items:center;gap:10px;padding:10px 14px 4px}
 /* 筛选按钮保持 44×44 最小触控目标：flex 默认会把它压到 40×40。行高 34px，按钮上下各溢出 5px（透明，不影响视觉） */
 .lhrow .icon{flex:0 0 auto;width:44px;height:44px;min-width:44px;min-height:44px}
 #lhTitle{font-size:13px;color:var(--muted);font-weight:500}
-#lhFilter{width:40px;height:40px;color:var(--muted)}
-#lhFilter svg{width:20px;height:20px;fill:currentColor}
+#lhFilter,#lhRefresh{width:40px;height:40px;color:var(--muted)}
+#lhFilter svg,#lhRefresh svg{width:20px;height:20px;fill:currentColor}
+/* 刷新按钮要和筛选按钮视觉权重一致：它俩都是低频操作。原来 #lhRefresh 没有专门规则，
+   只挂了 class="icon"，于是继承了正文的 --fg 深色，比筛选按钮和表头标题都抢眼（实测 rgb(21,23,27) vs rgb(102,108,122)）。 */
 /* 底部面板 */
 #sheetMask{position:absolute;inset:0;background:rgba(0,0,0,.45);opacity:0;pointer-events:none;transition:opacity .2s;z-index:10}
 #sheetMask.on{opacity:1;pointer-events:auto}

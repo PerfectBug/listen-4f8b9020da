@@ -5,7 +5,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('al.' + k, JSON.stringify(v)); } catch (e) {} },
 };
 const APP_VERSION = 'v103';                    // 前端版本：改前端就 +1，方便确认手机上拿到的是哪一版
-const DATA = '../data/';        // preview 在子目录，数据在上一级                       // GitHub Pages 相对路径，无访问码 / key 门槛
+const DATA = '../data/';                       // GitHub Pages 相对路径，无访问码 / key 门槛
 const clipUrl = h => DATA + 'a/v' + ((M && M.audio_version) || '0') + '/' + h + '.mp3';   // 版本号进路径
 
 const DEFAULTS = { reps: 0, def: false, ex: false, gap: 0, rate: 1, loop: true, hide: false, resumeState: true, msCard: true };   // reps=0 跟随清单的 play 规则   // 片段自带词间停顿，gap 是额外停顿   // msCard=false：不注册媒体会话，灵动岛/锁屏不再出现播放卡片
