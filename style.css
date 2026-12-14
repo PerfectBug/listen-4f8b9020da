@@ -3,7 +3,9 @@
   /* 进度条专用（原来复用 --chip/--cur，两者对比度只有 1.00:1，等于没有进度语义）；把手线专用（--line 1.16:1） */
   /* u0↔u1 必须 ≥3:1：原来 #b7bbc3/#6e97f0 只有 1.48:1，肉眼依旧分不出（验收实测） */
   --u0:#c9cdd4;--u1:#3462c4;--grab:#767c85;--sw-track:#aeb1b9}   /* u1 再压一档：#3b6fd4 实测 u0↔u1 只有 2.99:1 */
-@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--ok:#4ade80;--accfg:#0b1020;--chip:#242830;--cur:#1e2a3e;--u0:#4f5258;--u1:#8ab4f8;--grab:#5c6166;--sw-track:#61666c}}   /* 深色 u1 提亮：原来 1.85:1 不够 */
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--ok:#4ade80;--accfg:#0b1020;--chip:#242830;--cur:#1e2a3e;--u0:#4f5258;--u1:#7da7ee;--grab:#5c6166;--sw-track:#61666c}}
+  /* 深色 u1 不能等于 --acc（#8ab4f8）：那会让「已播」和「当前」完全同色、进度条看不出播到哪。
+     #7da7ee 实测 u0↔u1 = 3.22:1 仍 ≥3:1，且与 --acc 可区分 */
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 /* touch-action:manipulation 禁掉双击缩放（列表双击切词建立在双击上）；保留双指缩放，不影响 WCAG 1.4.4 */
 html,body{touch-action:manipulation}
@@ -60,8 +62,10 @@ header{display:flex;align-items:center;gap:10px;padding:10px 14px 4px}
 /* 筛选按钮保持 44×44 最小触控目标：flex 默认会把它压到 40×40。行高 34px，按钮上下各溢出 5px（透明，不影响视觉） */
 .lhrow .icon{flex:0 0 auto;width:44px;height:44px;min-width:44px;min-height:44px}
 #lhTitle{font-size:13px;color:var(--muted);font-weight:500}
-#lhFilter{width:40px;height:40px;color:var(--muted)}
-#lhFilter svg{width:20px;height:20px;fill:currentColor}
+#lhFilter,#lhRefresh{width:40px;height:40px;color:var(--muted)}
+#lhFilter svg,#lhRefresh svg{width:20px;height:20px;fill:currentColor}
+/* 刷新按钮要和筛选按钮视觉权重一致：它俩都是低频操作。原来 #lhRefresh 没有专门规则，
+   只挂了 class="icon"，于是继承了正文的 --fg 深色，比筛选按钮和表头标题都抢眼（实测 rgb(21,23,27) vs rgb(102,108,122)）。 */
 /* 底部面板 */
 #sheetMask{position:absolute;inset:0;background:rgba(0,0,0,.45);opacity:0;pointer-events:none;transition:opacity .2s;z-index:10}
 #sheetMask.on{opacity:1;pointer-events:auto}
@@ -304,11 +308,13 @@ dialog form{padding:16px 18px 0}
 dialog .row.end{position:sticky;bottom:0;background:var(--card);padding:12px 0 16px;margin:0;z-index:1}
 dialog h3{font-size:17px}   /* 原来落 UA 默认 18.72px，与 .brand 的 17px 不统一 */
 
-/* 设置面板的控件触控尺寸：.seg button 40px、.sw 轨道 28px 都低于 44pt / 48dp */
-/* 只保 min-height：加了 min-width:44px 后「按清单」被挤成两行、标签也被带折行（验收截图）。
-   高度 44px 已满足触控目标，宽度让内容自然撑开。 */
+/* 设置面板的控件触控尺寸：.seg button 40px、.sw 轨道 28px 都低于 44pt / 48dp。
+   .seg button 只保 min-height：加了 min-width:44px 后「按清单」被挤成两行（验收截图）。
+   ⚠️ 开关不能用 min-height 撑高：.sw 是 46×28 的胶囊，撑到 44px 高就和宽度接近正方形，
+   border-radius:999px 会把它变成圆形、旋钮也被挤到左上角（用户截图里三个开关都成了大圆点）。
+   正确做法是用 ::before 伪元素扩大触控区，视觉尺寸不动。 */
 .seg button{min-height:44px}
-.sw{min-height:44px;display:flex;align-items:center}
+.sw::before{content:'';position:absolute;left:0;right:0;top:-8px;bottom:-8px}
 .chip{min-height:44px}
 
 /* 进度条单元：78/78 词都有单元窄于 24px（最窄 14.3px，相邻圆心距 16.3px，WCAG 2.5.8 的 Spacing 例外不成立）。
@@ -414,3 +420,9 @@ main{flex:1 1 0;min-height:0;display:flex;flex-direction:column}
   dialog .row > span:first-child{flex:1 0 100%}
   dialog .seg{flex:1 1 auto}
 }
+
+/* 设置面板分组标题：原来 12 项平铺无主次，高频（语速/遍数）和低频（关于/离线下载）视觉权重相同 */
+dialog h4{font-size:13px;font-weight:600;color:var(--muted);margin:16px 0 2px;letter-spacing:.3px}
+dialog h4:first-of-type{margin-top:4px}
+dialog h4 + .row{border-top:0}
+#about{margin:6px 0 0}

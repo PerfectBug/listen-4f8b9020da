@@ -1,4 +1,4 @@
-const V = 'v103';
+const V = 'v104';
 const SHELL = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const SHELL_RE = /^(index\.html|app\.js|style\.css|manifest\.webmanifest|icon-192\.png|icon-512\.png)$/;
 const CORE = ['./index.html', './app.js', './style.css'];

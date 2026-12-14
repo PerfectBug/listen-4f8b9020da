@@ -107,18 +107,22 @@
       <h3 id="dlgTitle">播放设置</h3>
       <button type="button" id="dlgX" class="icon" aria-label="关闭设置"><svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>
     </div>
+    <h4>播放</h4>
     <div class="row"><span id="lbReps">每组单词读几遍</span><div class="seg" role="radiogroup" aria-labelledby="lbReps" data-k="reps" data-v="0,1,2,3" data-l="按清单,1,2,3"></div></div>
     <div class="row"><span id="lbGap">词间额外停顿</span><div class="seg" role="radiogroup" aria-labelledby="lbGap" data-k="gap" data-v="0,1000,2000,3000" data-l="0秒,1秒,2秒,3秒"></div></div>
     <div class="row"><span id="lbRate">语速</span><div class="seg" role="radiogroup" aria-labelledby="lbRate" data-k="rate" data-v="0.8,1,1.2,1.5" data-l="0.8,1.0,1.2,1.5"></div></div>
     <div class="row"><span id="lbLoop">播完列表后</span><div class="seg" role="radiogroup" aria-labelledby="lbLoop" data-k="loop" data-v="true,false" data-l="从头循环,停止"></div></div>
+    <h4>盲听与显示</h4>
     <div class="row"><span id="lbHide">先听后看（遮住单词）</span><label class="sw"><input type="checkbox" data-k="hide" aria-labelledby="lbHide"><i></i></label></div>
     <div class="row"><span id="lbResume">打开时恢复上次播放状态</span><label class="sw"><input type="checkbox" data-k="resumeState" aria-labelledby="lbResume"><i></i></label></div>
     <div class="row"><span>播放卡片（灵动岛 / 锁屏）</span><button type="button" id="ntf" class="chip" aria-label="开启播放卡片（灵动岛 / 锁屏）" aria-describedby="ntfp">开启</button></div>
     <div id="ntfp" class="muted small"></div>
+    <h4>后台与系统</h4>
     <div class="row"><span id="lbMs">显示系统播放卡片</span><label class="sw"><input type="checkbox" data-k="msCard" aria-labelledby="lbMs"><i></i></label></div>
     <div class="muted small">关闭后灵动岛和锁屏不再出现播放卡片，耳机按键失效；后台播放不受影响</div>
     <div class="row"><span id="lbSleep">定时关闭</span><div class="seg" role="radiogroup" aria-labelledby="lbSleep" data-k="sleepMin" data-v="0,15,30,60" data-l="关,15分,30分,60分"></div></div>
     <div class="row col"><button type="button" id="dl" class="chip wide">把当前列表下载到手机（离线可听）</button><div id="dlbar"><i id="dlfill"></i></div><div id="dlp" class="muted" role="status"></div></div>
+    <h4>关于</h4>
     <p id="about" class="muted small"></p>
     <div class="row end"><button value="close" class="chip acc">完成</button></div>
   </form>

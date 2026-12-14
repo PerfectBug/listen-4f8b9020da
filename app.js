@@ -4,7 +4,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('al.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('al.' + k, JSON.stringify(v)); } catch (e) {} },
 };
-const APP_VERSION = 'v103';                    // 前端版本：改前端就 +1，方便确认手机上拿到的是哪一版
+const APP_VERSION = 'v104';                    // 前端版本：改前端就 +1，方便确认手机上拿到的是哪一版
 const DATA = 'data/';                       // GitHub Pages 相对路径，无访问码 / key 门槛
 const clipUrl = h => DATA + 'a/v' + ((M && M.audio_version) || '0') + '/' + h + '.mp3';   // 版本号进路径
 
@@ -547,10 +547,13 @@ function renderUnits() {
       const dur = Math.max(0.1, to - from);
       // aria-label 带序号：原来 11 个单元里 6 个的名字都是「跳到 单词」，读屏分不清第几个
       return '<div class="grp" style="flex:' + dur.toFixed(2) + ';--n:' + g.idx.length + '">' +
-        g.idx.map((u, n) => '<span role="button" tabindex="0" data-u="' + u + '" title="' + esc(steps[u][1]) +
+        g.idx.map((u, n) => '<span role="button" tabindex="-1" data-u="' + u + '" title="' + esc(steps[u][1]) +
           '" aria-label="跳到 ' + esc(unitLabel(steps, u)) + '（第 ' + (n + 1) + '/' + g.idx.length + ' 格）"></span>').join('') +
         '</div>';
     }).join('');
+    // roving tabindex：整个进度条只有 1 个 Tab 停靠点（原来 11 个，键盘用户要按 11 次才到播放控件）
+    const first = ul.querySelector('span[data-u]');
+    if (first) first.setAttribute('tabindex', '0');
   });
   lastUnit = -1;
   lastUnitWord = curId;
@@ -617,6 +620,22 @@ audio.addEventListener('timeupdate', () => {
   if (Date.now() - lastPosT > 4000) pushPosition();          // 定期把系统进度条校回真实位置，避免漂移
   if (sleepAt && Date.now() >= sleepAt) { audio.pause(); sleepAt = 0; renderSleep(); status('定时关闭已生效'); }
 });
+// 进度条方向键导航（配合 roving tabindex）：左右键在单元间移动焦点，Enter/空格跳转
+$('units').onkeydown = e => {
+  const sp = e.target.closest && e.target.closest('span[data-u]');
+  if (!sp) return;
+  const all = [...$('units').querySelectorAll('span[data-u]')];
+  const i = all.indexOf(sp);
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+    e.preventDefault();
+    const t = all[e.key === 'ArrowRight' ? Math.min(all.length - 1, i + 1) : Math.max(0, i - 1)];
+    if (t) {
+      all.forEach(x => x.setAttribute('tabindex', '-1'));
+      t.setAttribute('tabindex', '0');
+      try { t.focus(); } catch (x) {}
+    }
+  }
+};
 audio.addEventListener('waiting', () => E.fill());
 /* 暂停后重新播放：从当前小单元的起点重新开始（不在单元中间续播） */
 let resumeAt = null;
@@ -891,7 +910,7 @@ function renderList() {
     const label = blindOn ? ('第 ' + (i + 1) + ' 项，先听，猜是哪个词') : ('第 ' + (i + 1) + ' 项 ' + w.w + '，间隔 ' + fmtS(w.s));
     return '<li data-id="' + esc(id) + '" data-i="' + i + '">'
       + '<button type="button" class="row" tabindex="-1" aria-label="' + esc(label) + '">'
-      + '<span class="n">' + (i + 1) + '</span><span class="w" lang="en">' + esc(w.w) + '</span><span class="s">' + fmtS(w.s) + '</span>'
+      + '<span class="n">' + (i + 1) + '</span><span class="w" lang="en">' + esc(w.w) + '</span><span class="s">' + (w.s != null ? fmtS(w.s) + '后' : '') + '</span>'   // 加「后」：原来裸数值「7 小时」判断不了是「还有 7 小时复习」还是「学了 7 小时」
       + '</button></li>';
   };
   // 列表本身始终是一份正常列表（有头有尾，手动滚动不循环）；循环只体现在播放顺序上（liOfNext 末尾接回开头）
@@ -1055,11 +1074,9 @@ function renderNow() {
   if (!w) { $('word').textContent = M ? '（空）' : ''; $('ipa').textContent = $('def').textContent = $('ex').textContent = $('pos').textContent = $('fam').textContent = ''; return; }
   const i = L && L.index.get(curId);
   $('pos').textContent = (L ? L.name : '') + '  ' + (i == null ? '已移出本档' : (i + 1) + ' / ' + L.ids.length);
-  const fam = [];
-  if (w.s != null) fam.push((M.algo === 'fsrs' ? '记忆稳定性 ' : '间隔 ') + fmtS(w.s));
-  if (w.r != null) fam.push('回忆率 ' + Math.round(w.r * 100) + '%');
-  if (w.lp) fam.push('遗忘 ' + w.lp + ' 次');
-  $('fam').textContent = fam.join(' · ');
+  // 卡片顶部只保留位置信息：FSRS 调度元数据（记忆稳定性 / 回忆率）与「听音识词」无关，
+  // 却占据注意力最集中的区域。指标仍在列表右列可见（见 item()）。
+  $('fam').textContent = '';
   // 单词按音节展示（牛津划分）：音节之间加一个浅色间隔点，和拼读音频的音节停顿对应
   const hw = wordHtmlOf(w);                    // 顶部大单词与「音标后的单词」内容可互换（sylSwap）
   $('word').innerHTML = hw.top;
@@ -1353,7 +1370,11 @@ const RM = (() => {
     if (!S.dragging) {
       const a = -K * (S.p - S.target) - C * S.v;
       S.v += a * dt; S.p += S.v * dt;
-      if (Math.abs(S.p - S.target) < 0.002 && Math.abs(S.v) < 0.02) {   // 收敛
+      // 提交阈值：切词方向放宽到 p>0.97（透明度在 p=0.833 就归零，原来要跑到 |p-1|<0.002 才提交，
+      // 中间约 249ms 卡片已经看不见但还没切词）。p=0.97 时卡片已透明、底卡已就位，肉眼不可辨。
+      const done = S.target === 1 ? (S.p > 0.97 && Math.abs(S.v) < 0.6)
+                                  : (Math.abs(S.p - S.target) < 0.002 && Math.abs(S.v) < 0.02);
+      if (done) {
         S.p = S.target; S.v = 0;
         applyStack();
         if (S.target === 1) { commitSwipe(); return; }
