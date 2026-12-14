@@ -1859,3 +1859,4 @@ loadManifest().then(() => {
   const wasPlaying = !!store.get('playing', false);
   E.start(curId, !!(S.resumeState && wasPlaying)).then(updateProg).catch(() => {});
 });
+/* preview build 2026-12-14 — 触发 CDN 回源，修复 app.js 被缓存成空响应 */
