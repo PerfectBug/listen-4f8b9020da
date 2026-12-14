@@ -3,7 +3,9 @@
   /* 进度条专用（原来复用 --chip/--cur，两者对比度只有 1.00:1，等于没有进度语义）；把手线专用（--line 1.16:1） */
   /* u0↔u1 必须 ≥3:1：原来 #b7bbc3/#6e97f0 只有 1.48:1，肉眼依旧分不出（验收实测） */
   --u0:#c9cdd4;--u1:#3462c4;--grab:#767c85;--sw-track:#aeb1b9}   /* u1 再压一档：#3b6fd4 实测 u0↔u1 只有 2.99:1 */
-@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--ok:#4ade80;--accfg:#0b1020;--chip:#242830;--cur:#1e2a3e;--u0:#4f5258;--u1:#8ab4f8;--grab:#5c6166;--sw-track:#61666c}}   /* 深色 u1 提亮：原来 1.85:1 不够 */
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e8eaed;--muted:#9aa0a6;--card:#1b1e24;--line:#2a2e36;--acc:#8ab4f8;--ok:#4ade80;--accfg:#0b1020;--chip:#242830;--cur:#1e2a3e;--u0:#4f5258;--u1:#7da7ee;--grab:#5c6166;--sw-track:#61666c}}
+  /* 深色 u1 不能等于 --acc（#8ab4f8）：那会让「已播」和「当前」完全同色、进度条看不出播到哪。
+     #7da7ee 实测 u0↔u1 = 3.22:1 仍 ≥3:1，且与 --acc 可区分 */
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 /* touch-action:manipulation 禁掉双击缩放（列表双击切词建立在双击上）；保留双指缩放，不影响 WCAG 1.4.4 */
 html,body{touch-action:manipulation}
@@ -414,3 +416,9 @@ main{flex:1 1 0;min-height:0;display:flex;flex-direction:column}
   dialog .row > span:first-child{flex:1 0 100%}
   dialog .seg{flex:1 1 auto}
 }
+
+/* 设置面板分组标题：原来 12 项平铺无主次，高频（语速/遍数）和低频（关于/离线下载）视觉权重相同 */
+dialog h4{font-size:13px;font-weight:600;color:var(--muted);margin:16px 0 2px;letter-spacing:.3px}
+dialog h4:first-of-type{margin-top:4px}
+dialog h4 + .row{border-top:0}
+#about{margin:6px 0 0}
