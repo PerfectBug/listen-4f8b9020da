@@ -4,7 +4,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('al.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('al.' + k, JSON.stringify(v)); } catch (e) {} },
 };
-const APP_VERSION = 'v104';                    // 前端版本：改前端就 +1，方便确认手机上拿到的是哪一版
+const APP_VERSION = 'v105';                    // 前端版本：改前端就 +1，方便确认手机上拿到的是哪一版
 const DATA = 'data/';                       // GitHub Pages 相对路径，无访问码 / key 门槛
 const clipUrl = h => DATA + 'a/v' + ((M && M.audio_version) || '0') + '/' + h + '.mp3';   // 版本号进路径
 
@@ -364,7 +364,10 @@ const mseEngine = {
     if (gen !== this.gen) { this.loading = false; return; }
     this.sb = ms.addSourceBuffer('audio/mpeg');
     this.sb.mode = 'sequence';
-    await this.fill(gen, 8);                       // 先把当前词填进来
+    // 试过改成 fill(gen, 1.5)（只填第一个片段就播）—— 限速 60ms 实测起播无差别
+    // （113-123ms vs 114-123ms）：MSE 的 appendBuffer 本来就是流式的，play() 不等缓冲填满。
+    // 无收益且缓冲更少有卡顿风险，保留 8 秒。
+    await this.fill(gen, 8);
     this.loading = false;
     if (gen !== this.gen) return;
     audio.playbackRate = S.rate;
@@ -833,6 +836,7 @@ async function loadManifest() {
     lastGenerated = m.generated;
     applyManifest(m);
     loadErr = ''; hideLoadErr();
+    warmAudio();
     if (!Object.keys(m.words || {}).length) status('还没有单词：等 Mac 完成首次同步后，这里会自动出现', true);
     else if (!first) status('列表已更新，播放位置保持不变');
     else status('');                      // 首次加载成功：清掉「正在加载…」
@@ -1837,7 +1841,28 @@ function setTall(on) {
 /* ---------- 启动兜底：出错时把原因显示在页面上（不要留白屏）；从后台/灵动岛回到前台且清单没加载时自动重试 ---------- */
 window.addEventListener('error', e => { try { status('页面出错（' + APP_VERSION + '）：' + (e.message || '未知错误'), true); } catch (x) {} });
 window.addEventListener('unhandledrejection', e => { try { status('加载出错：' + ((e.reason && e.reason.message) || e.reason || '未知错误'), true); } catch (x) {} });
-function ensureLoaded() { fixViewport(); if (!M) loadManifest(); else bootDone(); }
+/* 启动后预热当前词的音频（只下载不播放）。
+   冷启动实测「点播放 → 出声」要 3092ms：导航→DCL 1012ms、appReady 1422ms、首个 mp3 到达 1703ms。
+   预热把音频下载挪到用户看首屏的那 1 秒里，点播放时片段已在缓存。
+   延迟 1.2 秒启动，避免和首屏渲染抢资源；每个片段只下一次（getBuf 有 in-flight 去重）。 */
+let warmTimer = 0;
+function warmAudio() {
+  clearTimeout(warmTimer);
+  warmTimer = setTimeout(() => {
+    try {
+      if (!M || !curId || document.hidden) return;
+      const plan = planUnits(curId);
+      if (!plan) return;
+      const seen = new Set();
+      for (const x of plan.seq) {
+        if (seen.has(x.h)) continue;
+        seen.add(x.h);
+        getBuf(x.h).catch(() => {});          // 失败静默：真正播放时 fill 会重试并走错误态
+      }
+    } catch (e) { /* 预热失败不影响播放 */ }
+  }, 1200);
+}
+function ensureLoaded() { fixViewport(); if (!M) loadManifest(); else { bootDone(); warmAudio(); } }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) ensureLoaded(); });
 window.addEventListener('pageshow', ensureLoaded);
 window.addEventListener('focus', ensureLoaded);

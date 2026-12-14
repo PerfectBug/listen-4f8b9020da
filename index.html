@@ -13,6 +13,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
+<!-- manifest 预加载：app.js 启动时就要 fetch 它，preload 让它和 CSS/JS 并行下载，省一次往返 -->
+<link rel="preload" href="data/manifest.json" as="fetch">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -137,7 +139,7 @@ setTimeout(function () {
   if (m) m.textContent = '启动较慢，可点下方重新进入';
   if (r) { r.style.display = 'inline-block'; r.onclick = function (e) { e.preventDefault(); location.replace('./'); }; }
   var bb = document.getElementById('bootBrowser'); if (bb) bb.style.display = 'inline-block';
-}, 3000);
+}, 1500);
 </script>
 <script src="app.js"></script>
 </body>
