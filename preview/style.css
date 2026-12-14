@@ -308,11 +308,13 @@ dialog form{padding:16px 18px 0}
 dialog .row.end{position:sticky;bottom:0;background:var(--card);padding:12px 0 16px;margin:0;z-index:1}
 dialog h3{font-size:17px}   /* 原来落 UA 默认 18.72px，与 .brand 的 17px 不统一 */
 
-/* 设置面板的控件触控尺寸：.seg button 40px、.sw 轨道 28px 都低于 44pt / 48dp */
-/* 只保 min-height：加了 min-width:44px 后「按清单」被挤成两行、标签也被带折行（验收截图）。
-   高度 44px 已满足触控目标，宽度让内容自然撑开。 */
+/* 设置面板的控件触控尺寸：.seg button 40px、.sw 轨道 28px 都低于 44pt / 48dp。
+   .seg button 只保 min-height：加了 min-width:44px 后「按清单」被挤成两行（验收截图）。
+   ⚠️ 开关不能用 min-height 撑高：.sw 是 46×28 的胶囊，撑到 44px 高就和宽度接近正方形，
+   border-radius:999px 会把它变成圆形、旋钮也被挤到左上角（用户截图里三个开关都成了大圆点）。
+   正确做法是用 ::before 伪元素扩大触控区，视觉尺寸不动。 */
 .seg button{min-height:44px}
-.sw{min-height:44px;display:flex;align-items:center}
+.sw::before{content:'';position:absolute;left:0;right:0;top:-8px;bottom:-8px}
 .chip{min-height:44px}
 
 /* 进度条单元：78/78 词都有单元窄于 24px（最窄 14.3px，相邻圆心距 16.3px，WCAG 2.5.8 的 Spacing 例外不成立）。
